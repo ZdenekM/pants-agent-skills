@@ -186,6 +186,61 @@ class InstallSkillTest(unittest.TestCase):
             self.assertIn("unreadable: SKILL.md", completed.stdout)
             self.assertIn("duplicate copy the runtime also loads", completed.stdout)
 
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_check_lists_both_spellings_of_an_aliased_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            installed = target_root / "pants"
+            (installed / "alias").symlink_to(installed / "references", target_is_directory=True)
+
+            completed = self.run_installer(["--target-root", str(target_root), "--check"], check=False)
+
+            self.assertEqual(completed.returncode, 1)
+            self.assertIn("extra: alias/sources.md", completed.stdout)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_unreadable_directory_fails_the_check_instead_of_passing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            hidden = target_root / "pants" / "local-extra"
+            hidden.mkdir()
+            hidden.chmod(0)
+            try:
+                completed = self.run_installer(["--target-root", str(target_root), "--check"], check=False)
+            finally:
+                hidden.chmod(0o755)
+
+            self.assertEqual(completed.returncode, 2, completed.stdout)
+
+    def test_check_with_force_is_a_usage_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            completed = self.run_installer(
+                ["--target-root", str(Path(tmp) / "skills"), "--check", "--force"], check=False
+            )
+
+            self.assertEqual(completed.returncode, 2)
+
+    def test_backup_with_relative_root_lands_outside_it_and_never_collides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            env = dict(os.environ)
+            for _ in range(2):
+                subprocess.run(
+                    [sys.executable, str(INSTALLER), "--target-root", ".", "--backup"],
+                    cwd=target_root,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    env=env,
+                )
+
+            backups = sorted((Path(tmp) / "skills-backups").iterdir())
+            self.assertEqual(len(backups), 2)
+            for backup in backups:
+                self.assertTrue((backup / "SKILL.md").is_file(), backup)
+
     def test_check_with_missing_source_is_an_error_not_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             completed = self.run_installer(

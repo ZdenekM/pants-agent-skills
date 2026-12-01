@@ -28,6 +28,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -61,7 +62,7 @@ CONFIG_KEYS = {
 PEX_ROOT_ENTRY_KINDS = ("unzipped_pexes", "venvs")
 
 # A shard line of `pex3 cache info`, e.g. "Virtual Environments: venvs/3".
-PEX3_SHARD_LINE = re.compile(r"^[A-Za-z][^:]*: ([a-z_]+)/([0-9]+)$")
+PEX3_SHARD_LINE = re.compile(r"^[A-Za-z][^:]*: ([a-z_]+)[\\/]([0-9]+)$")  # "\\" on Windows
 
 PEX3_TIMEOUT_SECONDS = 120
 STAGING_PATHS_REPORTED = 20
@@ -461,24 +462,27 @@ def inspect_reported_dir(name: str, path: Path, kind: str, warnings: list[str]) 
     }
 
 
-def _has_entries(path: Path, warnings: list[str]) -> bool:
+def _has_entries(path: Path, warnings: list[str]) -> bool | None:
+    """True or False, or None when the directory cannot be listed."""
     try:
         with os.scandir(path) as entries:
             return any(True for _ in entries)
     except OSError as exc:
         warnings.append(f"Could not list {path}: {exc}")
-        # Unknown counts as populated: the prune check must fail closed.
-        return True
+        return None
 
 
 def _is_dir(path: Path, warnings: list[str]) -> bool | None:
-    """is_dir() that reports instead of raising; None means unknown.
+    """Whether path is a directory (following symlinks); None means unknown.
 
-    Before Python 3.14 pathlib only swallows ENOENT-like errors, so an
-    unsearchable directory raises PermissionError out of is_dir().
+    Not Path.is_dir(): before Python 3.14 it raises on a permission error, and
+    from 3.14 on it returns False, which would make an unreadable cache look
+    empty and a prune look safe.
     """
     try:
-        return path.is_dir()
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except OSError as exc:
         warnings.append(f"Could not inspect {path}: {exc}")
         return None
@@ -487,8 +491,9 @@ def _is_dir(path: Path, warnings: list[str]) -> bool | None:
 def populated_shards(root: Path, kind: str, warnings: list[str]) -> list[str]:
     """Version shards of one pex cache kind that hold anything, as "<kind>/<version>".
 
-    A shard that cannot be inspected is reported as populated ("<kind>/?" when
-    even its name is unknown), so a prune check built on it fails closed.
+    A shard that cannot be inspected is reported with a trailing "?" (or as
+    "<kind>/?" when even its name is unknown). Such a name never equals a shard
+    pex3 reads, so a prune check built on it fails closed.
     """
     base = root / kind
     state = _is_dir(base, warnings)
@@ -504,7 +509,12 @@ def populated_shards(root: Path, kind: str, warnings: list[str]) -> list[str]:
     shards: list[str] = []
     for child in children:
         state = _is_dir(child, warnings)
-        if state is None or (state and _has_entries(child, warnings)):
+        if state is False:
+            continue
+        has_entries = _has_entries(child, warnings) if state else None
+        if has_entries is None:
+            shards.append(f"{kind}/{child.name}?")
+        elif has_entries:
             shards.append(f"{kind}/{child.name}")
     return shards
 
@@ -602,9 +612,10 @@ def pex3_layout(pex3: str, warnings: list[str]) -> dict[str, str] | None:
     if not command:
         warnings.append(f"--pex3 was empty; {skipped}")
         return None
-    with tempfile.TemporaryDirectory(prefix="pex3-layout.") as tmp:
-        argv = [*command, "cache", "info", "--pex-root", str(Path(tmp) / "probe")]
-        try:
+    argv = [*command, "cache", "info", "--pex-root", "<empty temporary root>"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="pex3-layout.") as tmp:
+            argv[-1] = str(Path(tmp) / "probe")
             completed = subprocess.run(
                 argv,
                 text=True,
@@ -613,9 +624,9 @@ def pex3_layout(pex3: str, warnings: list[str]) -> dict[str, str] | None:
                 timeout=PEX3_TIMEOUT_SECONDS,
                 check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            warnings.append(f"Could not run {' '.join(argv)}: {exc}; {skipped}")
-            return None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        warnings.append(f"Could not run {' '.join(argv)}: {exc}; {skipped}")
+        return None
     if completed.returncode != 0:
         details = (completed.stderr or completed.stdout).strip().splitlines()
         suffix = f" ({details[-1]})" if details else ""
@@ -751,11 +762,16 @@ def build_report(
             else "the pex version that wrote this root"
         )
         if entry["prune_safe"] is False:
+            consequence = (
+                "Pants then fails with `No module named 'pex'`"
+                if entry["kind"] == "pants_managed"
+                else "whatever uses those entries can then fail"
+            )
             warnings.append(
-                f"Do not run this pex3's `cache prune` on {root}: it does not read the root entries in "
-                f"{', '.join(entry['unseen_shards'])}, so it treats the dependencies they use (bootstraps, "
-                "user code, and installed wheels when that shard is shared) as unused and deletes them; "
-                f"Pants then fails with `No module named 'pex'`. Use {writer}."
+                f"Do not run this pex3's `cache prune` on {root}: it cannot read the root entries in "
+                f"{', '.join(entry['unseen_shards'])} (\"?\" = could not be inspected), so it can treat the "
+                "dependencies they use (bootstraps, user code, and installed wheels when that shard is "
+                f"shared) as unused and delete them; {consequence}. Use {writer}."
             )
         elif entry["prune_safe"] and entry["unreached_shards"]:
             warnings.append(
@@ -770,10 +786,11 @@ def build_report(
         )
     if leaked_roots:
         warnings.append(
-            "Leaked pex resolve staging (from interrupted runs) found in: "
+            "Pex resolve staging found in: "
             + ", ".join(leaked_roots)
-            + ". Remove `downloads/*/.tmp/resolver_download.*` only while no Pants or pex "
-            "process is running; a live resolve uses one."
+            + ". It is abandoned when the run that staged it ended abruptly, and live while a "
+            "resolve is running. Remove `downloads/*/.tmp/resolver_download.*` only while no "
+            "Pants or pex process is running."
         )
 
     shadowed_caches: list[dict[str, Any]] = []

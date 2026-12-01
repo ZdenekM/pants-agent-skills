@@ -115,9 +115,12 @@ class PantsRepoProbeTest(unittest.TestCase):
             buildroot = Path(tmp) / "repo"
             shutil.copytree(FIXTURE, buildroot)
             runner = buildroot / "pants"
+            calls = Path(tmp) / "calls.txt"
             runner.write_text(
                 f"#!{sys.executable}\nimport sys\n"
+                f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
                 "print(\"OSError: [Errno 30] Read-only file system: '/cache/nce/sandboxer'\", file=sys.stderr)\n"
+                "print('Traceback ends here', file=sys.stderr)\n"
                 "raise SystemExit(1)\n",
                 encoding="utf-8",
             )
@@ -133,6 +136,8 @@ class PantsRepoProbeTest(unittest.TestCase):
 
             warnings = json.loads(completed.stdout)["warnings"]
             self.assertTrue(any("--files-only" in item for item in warnings), warnings)
+            # A second command would fail the same way: only --version runs.
+            self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["--version"])
 
     def test_files_only_does_not_require_pants_on_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

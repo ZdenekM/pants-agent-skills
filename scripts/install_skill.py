@@ -32,8 +32,16 @@ def backup_path_for(target: Path, timestamp: str) -> Path:
     SKILL.md under its root, so a backup next to the install is a second,
     stale copy of the same skill that the agent may pick instead.
     """
-    root = target.parent
-    return root.with_name(f"{root.name}-backups") / f"{target.name}.backup.{timestamp}"
+    root = target.parent.resolve()
+    if root.parent == root:
+        raise SystemExit(f"Cannot place backups beside the filesystem root: {root}")
+    backups = root.with_name(f"{root.name}-backups")
+    candidate = backups / f"{target.name}.backup.{timestamp}"
+    counter = 1
+    while candidate.exists():
+        candidate = backups / f"{target.name}.backup.{timestamp}.{counter}"
+        counter += 1
+    return candidate
 
 
 def target_root_for_runtime(runtime: str) -> Path:
@@ -94,21 +102,28 @@ def _bundle_files(root: Path) -> set[str]:
     """Relative paths of the files in a skill copy, following symlinks.
 
     An install may be a tree of symlinks (a dotfiles manager linking file by
-    file); what the agent reads is the content behind them.
+    file, or whole directories); what the agent reads is the content behind
+    them. A link back to a directory on the current path is a loop and is not
+    followed; two links to the same sibling directory are both listed. Errors
+    propagate as OSError so the caller reports a failed check, never a pass.
     """
     files: set[str] = set()
-    visited: set[str] = set()
-    for current, dirs, names in os.walk(root, followlinks=True):
-        # A directory symlink loop would otherwise be walked without end.
-        real = os.path.realpath(current)
-        if real in visited:
-            dirs[:] = []
-            continue
-        visited.add(real)
-        dirs[:] = [name for name in dirs if not _ignored(name)]
-        for name in names:
-            if not _ignored(name):
-                files.add((Path(current) / name).relative_to(root).as_posix())
+
+    def walk(directory: Path, relative: Path, ancestors: frozenset[str]) -> None:
+        with os.scandir(directory) as entries:
+            children = sorted(entries, key=lambda entry: entry.name)
+        for entry in children:
+            if _ignored(entry.name):
+                continue
+            path = Path(entry.path)
+            if entry.is_dir(follow_symlinks=True):
+                real = os.path.realpath(path)
+                if real not in ancestors:
+                    walk(path, relative / entry.name, ancestors | {real})
+            else:
+                files.add((relative / entry.name).as_posix())
+
+    walk(root, Path(), frozenset({os.path.realpath(root)}))
     return files
 
 
@@ -128,8 +143,10 @@ def compare_skill(source: Path, target: Path) -> list[str]:
     for name in sorted(source_files & target_files):
         try:
             same = filecmp.cmp(source / name, target / name, shallow=False)
-        except OSError as exc:
-            problems.append(f"unreadable: {name} ({exc.strerror or exc})")
+        except FileNotFoundError:
+            # A dangling link in the install is drift; any other error means
+            # the comparison itself failed and propagates.
+            problems.append(f"unreadable: {name} (broken link)")
             continue
         if not same:
             problems.append(f"differs: {name}")
@@ -166,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.force and args.backup:
         raise SystemExit("Use either --force or --backup, not both.")
     if args.check and (args.force or args.backup or args.dry_run):
-        raise SystemExit("--check changes nothing; do not combine it with --force, --backup, or --dry-run.")
+        print("--check changes nothing; do not combine it with --force, --backup, or --dry-run.", file=sys.stderr)
+        return CHECK_ERROR
 
     target_root = args.target_root.expanduser() if args.target_root else target_root_for_runtime(args.runtime)
     source = args.skill_dir.expanduser().resolve()

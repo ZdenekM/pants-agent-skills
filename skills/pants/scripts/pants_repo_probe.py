@@ -138,7 +138,13 @@ def run_pants(
     runner: str,
     args: list[str],
     timeout: float,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, bool]:
+    """Return (stdout, warning, retry_is_pointless).
+
+    The flag is set when a further Pants command in this environment would
+    fail the same way (read-only caches) or kill another queued client
+    (timeout), so the caller stops instead of trying the next command.
+    """
     cmd = [str(buildroot / runner[2:])] if runner.startswith("./") else [runner]
     cmd.extend(args)
     try:
@@ -152,25 +158,26 @@ def run_pants(
             check=False,
         )
     except FileNotFoundError:
-        return None, f"Could not run {' '.join(cmd)}: executable not found."
+        return None, f"Could not run {' '.join(cmd)}: executable not found.", True
     except subprocess.TimeoutExpired:
         return None, (
             f"Timed out running {' '.join(cmd)} after {timeout:g}s. Pants may still be bootstrapping"
             " or waiting on another invocation in this build root; do not start it again. Wait for"
             " the other run, raise --timeout, or use --files-only."
-        )
+        ), True
     if completed.returncode != 0:
         details = (completed.stderr or completed.stdout).strip().splitlines()
         suffix = f": {details[-1]}" if details else ""
         message = f"{' '.join(cmd)} exited {completed.returncode}{suffix}"
-        if READ_ONLY_MARKER in completed.stderr + completed.stdout:
+        read_only = READ_ONLY_MARKER in completed.stderr + completed.stdout
+        if read_only:
             message += (
                 ". Pants needs write access to its launcher cache, named caches, local store,"
                 " and .pants.d; in a read-only sandbox use --files-only and leave Pants"
                 " commands to a session that can write."
             )
-        return None, message
-    return completed.stdout.strip(), None
+        return None, message, read_only
+    return completed.stdout.strip(), None, False
 
 
 def probe(cwd: Path, timeout: float, files_only: bool) -> tuple[dict[str, Any], int]:
@@ -207,12 +214,13 @@ def probe(cwd: Path, timeout: float, files_only: bool) -> tuple[dict[str, Any], 
     pants_version = None
     roots_output = None
     if not files_only:
-        pants_version, warning = run_pants(buildroot, runner, ["--version"], timeout)
+        pants_version, warning, stop = run_pants(buildroot, runner, ["--version"], timeout)
         if warning:
             warnings.append(warning)
-        roots_output, warning = run_pants(buildroot, runner, ["roots"], timeout)
-        if warning:
-            warnings.append(warning)
+        if not stop:
+            roots_output, warning, _ = run_pants(buildroot, runner, ["roots"], timeout)
+            if warning:
+                warnings.append(warning)
 
     source_roots = []
     if roots_output:

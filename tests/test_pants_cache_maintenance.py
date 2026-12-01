@@ -404,13 +404,16 @@ print("Bootstraps: bootstraps/0")
 print("PEX runtime bootstrap code.")
 print("Pre-installed Wheels: installed_wheels/{wheels}")
 print("Unzipped PEXes: unzipped_pexes/{unzipped}")
-print("Virtual Environments: venvs/{venvs}")
+print("Virtual Environments: venvs{sep}{venvs}")
 """
 
 
-def write_fake_pex3(directory: Path, unzipped: str, venvs: str, wheels: str = "3") -> str:
+def write_fake_pex3(directory: Path, unzipped: str, venvs: str, wheels: str = "3", sep: str = "/") -> str:
     script = directory / "fake_pex3.py"
-    script.write_text(FAKE_PEX3.format(unzipped=unzipped, venvs=venvs, wheels=wheels), encoding="utf-8")
+    script.write_text(
+        FAKE_PEX3.format(unzipped=unzipped, venvs=venvs, wheels=wheels, sep=sep.replace("\\", "\\\\")),
+        encoding="utf-8",
+    )
     return f'"{sys.executable}" "{script}"'
 
 
@@ -495,6 +498,29 @@ class PexRootHazardTest(unittest.TestCase):
                     any("prune check was skipped" in str(item) for item in payload["warnings"]),
                     payload["warnings"],
                 )
+
+    def test_windows_formatted_cache_info_is_parsed(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3", sep="\\")
+
+        entry = self.entry(run_helper(self.buildroot, "--pex3", pex3))
+
+        self.assertEqual(entry["pex3_reads"], ["unzipped_pexes/3", "venvs/3"])
+        self.assertIs(entry["prune_safe"], True)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_unreadable_shard_with_the_read_name_is_not_safe(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+        shard = self.pex_root / "venvs" / "3"
+        shard.chmod(0)
+        try:
+            entry = self.entry(run_helper(self.buildroot, "--pex3", pex3))
+        finally:
+            shard.chmod(0o755)
+
+        self.assertIs(entry["prune_safe"], False)
+        self.assertEqual(entry["unseen_shards"], ["venvs/3?"])
 
     def test_pex3_that_cannot_reach_older_wheels_is_safe_but_says_so(self) -> None:
         make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3", "installed_wheels/2"])

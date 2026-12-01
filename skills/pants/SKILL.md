@@ -43,7 +43,7 @@ Use the script path from the loaded or installed skill bundle, not from the targ
 ## Running Pants From An Agent
 
 - Take the verdict from the exit code Pants returned, not from a pipeline: `pants test <spec> | tail` reports the exit status of `tail`. Write the output to a log, record `$?`, then read the log.
-- Run long goals detached with a log and wait for the process; do not kill them with a short `timeout`. A killed run leaves leaked pex resolve staging behind.
+- Run long goals detached with a log and wait for the process; do not kill them with a short `timeout`. A run killed mid-resolve leaves pex resolve staging behind.
 - `Another pants invocation is running` means an earlier command in this build root, possibly another session's, is still running. Wait for it (`--pantsd-timeout-when-multiple-invocations=-1` queues instead of giving up after 60 s) or reuse it. The message's own advice, `PANTS_CONCURRENT=True`, is meant for interactive users: it skips pantsd for a deliberate overlap and does not make parallel runs cheap.
 - Pants needs writable caches and `.pants.d`; in a read-only sandbox use the probe's `--files-only` and do not run Pants.
 
