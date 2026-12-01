@@ -109,6 +109,67 @@ class InstallSkillTest(unittest.TestCase):
             self.run_installer(["--runtime", "codex"], env=env)
             self.assertTrue((codex_home / "skills" / "pants" / "SKILL.md").is_file())
 
+    def test_claude_runtime_uses_claude_config_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            claude_home = Path(tmp) / "claude-home"
+            env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
+            env["CLAUDE_CONFIG_DIR"] = str(claude_home)
+
+            self.run_installer(["--runtime", "claude"], env=env)
+
+            self.assertTrue((claude_home / "skills" / "pants" / "SKILL.md").is_file())
+
+    def test_check_passes_on_a_fresh_install_and_ignores_bytecode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            cache = target_root / "pants" / "scripts" / "__pycache__"
+            cache.mkdir(exist_ok=True)
+            (cache / "helper.cpython-312.pyc").write_bytes(b"cached")
+
+            completed = self.run_installer(["--target-root", str(target_root), "--check"])
+
+            self.assertIn("Up to date", completed.stdout)
+
+    def test_check_reports_stale_missing_and_extra_files_without_changing_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            installed = target_root / "pants"
+            (installed / "SKILL.md").write_text("old\n", encoding="utf-8")
+            (installed / "references" / "sources.md").unlink()
+            (installed / "local-only.txt").write_text("x", encoding="utf-8")
+
+            completed = self.run_installer(["--target-root", str(target_root), "--check"], check=False)
+
+            self.assertEqual(completed.returncode, 1)
+            self.assertIn("differs: SKILL.md", completed.stdout)
+            self.assertIn("missing: references/sources.md", completed.stdout)
+            self.assertIn("extra: local-only.txt", completed.stdout)
+            self.assertEqual((installed / "SKILL.md").read_text(encoding="utf-8"), "old\n")
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_check_follows_file_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = REPO_ROOT / "skills" / "pants"
+            installed = Path(tmp) / "skills" / "pants"
+            for path in source.rglob("*"):
+                if path.is_file() and "__pycache__" not in path.parts:
+                    link = installed / path.relative_to(source)
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(path)
+
+            completed = self.run_installer(["--target-root", str(installed.parent), "--check"])
+
+            self.assertIn("Up to date", completed.stdout)
+
+    def test_check_reports_a_missing_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            completed = self.run_installer(["--target-root", str(Path(tmp) / "skills"), "--check"], check=False)
+
+            self.assertEqual(completed.returncode, 1)
+            self.assertIn("not installed", completed.stdout)
+
     def test_copy_ignores_generated_python_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "custom-skill"

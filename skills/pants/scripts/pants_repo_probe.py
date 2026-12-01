@@ -25,6 +25,9 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback path.
 
 CONFIG_CANDIDATES = ("pants.toml", "pants.ci.toml", ".pants.rc", ".pants.bootstrap")
 
+# errno 30 (EROFS) as Python and the shell spell it.
+READ_ONLY_MARKER = "Read-only file system"
+
 
 def find_buildroot(start: Path) -> Path | None:
     current = start.resolve()
@@ -153,9 +156,17 @@ def run_pants(
     except subprocess.TimeoutExpired:
         return None, f"Timed out running {' '.join(cmd)} after {timeout:g}s."
     if completed.returncode != 0:
-        details = (completed.stderr or completed.stdout).strip().splitlines()
+        output = completed.stderr or completed.stdout
+        details = output.strip().splitlines()
         suffix = f": {details[-1]}" if details else ""
-        return None, f"{' '.join(cmd)} exited {completed.returncode}{suffix}"
+        message = f"{' '.join(cmd)} exited {completed.returncode}{suffix}"
+        if READ_ONLY_MARKER in output:
+            message += (
+                ". Pants needs write access to its launcher cache, named caches, local store,"
+                " and .pants.d; in a read-only sandbox use --files-only and leave Pants"
+                " commands to a session that can write."
+            )
+        return None, message
     return completed.stdout.strip(), None
 
 

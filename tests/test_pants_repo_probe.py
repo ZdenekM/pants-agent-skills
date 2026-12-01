@@ -109,6 +109,31 @@ class PantsRepoProbeTest(unittest.TestCase):
             self.assertIn("pants.backend.python", payload["backends"])
             self.assertEqual(payload["warnings"], [])
 
+    @unittest.skipIf(os.name == "nt", "POSIX runner script")
+    def test_read_only_failure_points_at_files_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            buildroot = Path(tmp) / "repo"
+            shutil.copytree(FIXTURE, buildroot)
+            runner = buildroot / "pants"
+            runner.write_text(
+                f"#!{sys.executable}\nimport sys\n"
+                "print(\"OSError: [Errno 30] Read-only file system: '/cache/nce/sandboxer'\", file=sys.stderr)\n"
+                "raise SystemExit(1)\n",
+                encoding="utf-8",
+            )
+            runner.chmod(runner.stat().st_mode | stat.S_IXUSR)
+
+            completed = subprocess.run(
+                [sys.executable, str(PROBE), "--cwd", str(buildroot)],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+            )
+
+            warnings = json.loads(completed.stdout)["warnings"]
+            self.assertTrue(any("--files-only" in item for item in warnings), warnings)
+
     def test_files_only_does_not_require_pants_on_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             buildroot = Path(tmp) / "repo"

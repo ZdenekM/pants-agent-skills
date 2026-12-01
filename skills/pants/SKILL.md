@@ -40,6 +40,13 @@ Use the script path from the loaded or installed skill bundle, not from the targ
 - `pants export-codegen <spec>` when generated sources must be inspected outside Pants
 - `pants generate-lockfiles --resolve=<resolve>`
 
+## Running Pants From An Agent
+
+- Take the verdict from the exit code Pants returned, not from a pipeline: `pants test <spec> | tail` reports the exit status of `tail`. Write the output to a log, record `$?`, then read the log.
+- Run long goals detached with a log and wait for the process; do not kill them with a short `timeout`. A killed run leaves leaked pex resolve staging behind.
+- `Another pants invocation is running` means an earlier command in this build root is still running. Wait for it or reuse it; `PANTS_CONCURRENT=True` skips pantsd for a deliberate overlap, it does not make parallel runs cheap.
+- Pants needs writable caches and `.pants.d`; in a read-only sandbox use the probe's `--files-only` and do not run Pants.
+
 ## BUILD, Backend, And Packaging Rules
 
 Prefer target generators and backend-native targets such as `python_sources`, `python_tests`, `python_requirements`, `shell_sources`, `protobuf_sources`, `docker_image`, `pex_binary`, and `python_distribution`. Avoid overlapping `sources` globs. Add explicit dependencies for resources, files, Docker build context inputs, shell scripts, generated/IDL sources, packaged artifacts, runtime data, plugins, and non-import relationships that dependency inference cannot see. Use `!address` only to suppress a known false inferred dependency.
@@ -48,7 +55,7 @@ Do not treat an ambient virtualenv, ad hoc Docker invocation, checked-in generat
 
 ## Debugging
 
-For difficult failures, add `--print-stacktrace -ldebug` and use `--keep-sandboxes=on_failure`. Inspect the sandbox contents and `__run.sh`. For daemon/cache suspicion, try `--no-pantsd` and `--no-local-cache` before deleting caches. Measure cache size before cleanup and prefer the bundled cache maintenance helper. Resolve cache locations from the effective config, not from `pants.toml` alone: `pantsrc_files` and `PANTS_*` environment variables override it, and `pants --no-pantsd help-advanced global` prints the live path and its source. A redirected cache leaves the old directory on disk at full size; treat it as a stale candidate, not as the live cache. Do not remove global Pants caches unless explicitly requested.
+For difficult failures, add `--print-stacktrace -ldebug` and use `--keep-sandboxes=on_failure`. Inspect the sandbox contents and `__run.sh`. For daemon/cache suspicion, try `--no-pantsd` and `--no-local-cache` before deleting caches. Measure cache size before cleanup and prefer the bundled cache maintenance helper. Resolve cache locations from the effective config, not from `pants.toml` alone: `pantsrc_files` and `PANTS_*` environment variables override it, and `pants --no-pantsd help-advanced global` prints the live path and its source. A redirected cache leaves the old directory on disk at full size; treat it as a stale candidate, not as the live cache. Never run `pex3 cache prune` with a pex version other than the one Pants runs: a newer `pex3` cannot see the cache's layout shards and deletes the bootstraps every Pants goal needs. Check first with the helper's `--pex3` option. Do not remove global Pants caches unless explicitly requested.
 
 ## Parallel Workspaces
 
@@ -59,6 +66,7 @@ Treat every editor window, terminal, agent session, or workspace as a separate P
 - Read `references/pants-core-workflow.md` for build root discovery, target selection, introspection, and verification flow.
 - Read `references/pants-python.md` for Python requirement targets, resolves, lockfiles, tool lockfiles, and pytest behavior.
 - Read `references/pants-docker-shell.md` for Docker images, shell scripts, shell commands, linting, and package verification.
-- Read `references/pants-troubleshooting.md` for import errors, sandbox failures, cache/pantsd diagnosis, cache cleanup, and parallelism issues.
+- Read `references/running-pants-from-agents.md` before long or broad runs, when a run looks stalled or waits on a lock, or when the environment may be read-only.
+- Read `references/pants-troubleshooting.md` for import errors, sandbox failures, cache/pantsd diagnosis, cache cleanup (pex prune only with the helper's `--pex3` check), and parallelism issues.
 - Read `references/parallel-pants-workspaces.md` when multiple Pants repos, workspaces, windows, or agent sessions are active.
 - Read `references/sources.md` when you need current upstream documentation links.

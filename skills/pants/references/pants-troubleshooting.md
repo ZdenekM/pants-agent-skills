@@ -113,6 +113,17 @@ collects it to one tenth of their sum. Nothing bounds `named_caches_dir`. Its
 `pex_root` subtree grows without limit as resolves change, which makes it the
 usual source of unexplained growth once the local store is capped.
 
+## Leaked Resolve Staging
+
+Pex resolves into `<pex_root>/downloads/<n>/.tmp/resolver_download.*` and
+removes that directory when the resolve finishes. A Pants run that is killed or
+interrupted (a timeout wrapper, a cancelled agent command, Ctrl-C) leaves it
+behind, and nothing ever collects it: no size option bounds it and `pex3 cache
+prune` does not touch it. Interrupted runs are routine under agents, so this can
+reach tens of gigabytes of duplicated wheels. The cache helper reports it per
+pex root as `leaked_resolver_staging`. Remove those directories only while no
+Pants or pex process is running, since a live resolve owns one.
+
 ## Pruning PEX Caches
 
 Do not prune a pex root with `find -mtime`. Wheels are installed once and
@@ -125,6 +136,28 @@ markers:
 pex3 cache prune --older-than "60 days" -n --pex-root <root>
 pex3 cache prune --older-than "60 days" --pex-root <root>
 ```
+
+Run the prune with the pex version that wrote the cache, not the newest one.
+Pex shards its root entries by layout version (`unzipped_pexes/<v>`,
+`venvs/<v>`) and bumps `<v>` between releases, while the bootstraps those
+entries point at (`bootstraps/0`, `user_code/0`) are unversioned. A `pex3`
+reads only its own shards: a newer one sees no root entries at all, treats
+every bootstrap as unused, and deletes it, whatever `--older-than` says. Every
+Pants goal then fails with `ModuleNotFoundError: No module named 'pex'`. The
+dry run lists those bootstraps as ordinary unused dependencies, so it does not
+flag the problem; check the layout first:
+
+```bash
+pants --no-pantsd help-advanced pex-cli    # the `version` Pants runs, e.g. v2.95.1
+python <skill-dir>/scripts/pants_cache_maintenance.py --pretty \
+  --pex3 "uvx --from 'pex[management]==2.95.1' pex3"
+```
+
+Prune a root only when the helper reports `"prune_safe": true` for it. A root
+that also holds a populated shard of an older layout, such as `venvs/1` next to
+`venvs/3`, stays unsafe for every single `pex3`; skip it. If a prune already
+broke the cache, remove `<root>/unzipped_pexes`, which holds only derived
+extractions; the next Pants run re-extracts them and recreates the bootstrap.
 
 Drop `-n` only after reviewing the dry run. Prune each root separately: the
 Pants-managed one at `<named_caches_dir>/pex_root`, and any user-level

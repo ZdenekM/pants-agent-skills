@@ -389,6 +389,121 @@ class PexRootReportingTest(unittest.TestCase):
             self.assertIn("note", entries[str(nested)])
 
 
+FAKE_PEX3 = """\
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+assert args[:2] == ["cache", "info"], args
+probe = Path(args[args.index("--pex-root") + 1])
+# The real cache must never be the one queried: the probe root starts empty.
+assert not probe.exists() or not any(probe.iterdir()), probe
+print("Path: " + str(probe))
+print("")
+print("Bootstraps: bootstraps/0")
+print("Unzipped PEXes: unzipped_pexes/{unzipped}")
+print("Virtual Environments: venvs/{venvs}")
+"""
+
+
+def write_fake_pex3(directory: Path, unzipped: str, venvs: str) -> str:
+    script = directory / "fake_pex3.py"
+    script.write_text(FAKE_PEX3.format(unzipped=unzipped, venvs=venvs), encoding="utf-8")
+    return f'"{sys.executable}" "{script}"'
+
+
+def make_pex_root(root: Path, shards: list[str]) -> None:
+    (root / "bootstraps" / "0" / "abc").mkdir(parents=True)
+    for shard in shards:
+        entry = root / shard / "hash"
+        entry.mkdir(parents=True)
+        (entry / "__main__.py").write_text("", encoding="utf-8")
+
+
+class PexRootHazardTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.buildroot = self.tmp / "repo"
+        shutil.copytree(FIXTURE, self.buildroot)
+        named_cache, _ = configure_relative_caches(self.buildroot)
+        self.pex_root = named_cache / "pex_root"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def entry(self, payload: dict[str, object]) -> dict[str, object]:
+        entries = {str(item["path"]): item for item in payload["pex_roots"]}
+        return entries[str(self.pex_root)]
+
+    def test_layout_shards_are_reported_without_pex3(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/1", "venvs/3"])
+        (self.pex_root / "venvs" / "4").mkdir()  # empty shard owns no references
+
+        payload = run_helper(self.buildroot)
+
+        entry = self.entry(payload)
+        self.assertEqual(entry["layout_shards"], ["unzipped_pexes/3", "venvs/1", "venvs/3"])
+        self.assertIsNone(entry["prune_safe"])
+        self.assertTrue(any("--pex3" in str(item) for item in payload["warnings"]), payload["warnings"])
+
+    def test_pex3_reading_a_newer_layout_is_reported_unsafe(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="5", venvs="5")
+
+        payload = run_helper(self.buildroot, "--pex3", pex3)
+
+        entry = self.entry(payload)
+        self.assertIs(entry["prune_safe"], False)
+        self.assertEqual(entry["pex3_reads"], ["unzipped_pexes/5", "venvs/5"])
+        self.assertEqual(entry["unseen_shards"], ["unzipped_pexes/3", "venvs/3"])
+        self.assertTrue(any("No module named 'pex'" in str(item) for item in payload["warnings"]))
+        # Report only: nothing in the pex root is touched.
+        self.assertTrue((self.pex_root / "bootstraps" / "0" / "abc").is_dir())
+
+    def test_matching_pex3_is_reported_safe(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+
+        entry = self.entry(run_helper(self.buildroot, "--pex3", pex3))
+
+        self.assertIs(entry["prune_safe"], True)
+        self.assertEqual(entry["unseen_shards"], [])
+
+    def test_a_legacy_shard_beside_the_current_one_fails_closed(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/1", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+
+        entry = self.entry(run_helper(self.buildroot, "--pex3", pex3))
+
+        self.assertIs(entry["prune_safe"], False)
+        self.assertEqual(entry["unseen_shards"], ["venvs/1"])
+
+    def test_unusable_pex3_skips_the_check(self) -> None:
+        make_pex_root(self.pex_root, ["venvs/3"])
+
+        payload = run_helper(self.buildroot, "--pex3", str(self.tmp / "no-such-pex3"))
+
+        self.assertIsNone(self.entry(payload)["prune_safe"])
+        self.assertTrue(any("prune check was skipped" in str(item) for item in payload["warnings"]))
+
+    def test_leaked_resolver_staging_is_reported_not_deleted(self) -> None:
+        make_pex_root(self.pex_root, ["venvs/3"])
+        staging = self.pex_root / "downloads" / "1" / ".tmp" / "resolver_download.abc123"
+        staging.mkdir(parents=True)
+        (staging / "torch.whl").write_bytes(b"x" * 256)
+        (self.pex_root / "downloads" / "1" / "kept").mkdir()
+
+        payload = run_helper(self.buildroot)
+
+        leaked = self.entry(payload)["leaked_resolver_staging"]
+        self.assertEqual(leaked["count"], 1)
+        self.assertEqual(leaked["size_bytes"], 256)
+        self.assertEqual(leaked["paths"], [str(staging)])
+        self.assertTrue(staging.is_dir())
+        self.assertTrue(any("resolver_download" in str(item) for item in payload["warnings"]))
+
+
 class ConfigResolutionEdgeCaseTest(unittest.TestCase):
     def test_xdg_cache_home_moves_the_default_locations(self) -> None:
         """Verified against a live Pants: its engine honors XDG_CACHE_HOME."""

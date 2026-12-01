@@ -10,6 +10,12 @@ any `pantsrc_files` that exist, then `PANTS_*` environment variables. A repo's
 file can redirect the cache elsewhere and leave the directory named in
 `pants.toml` behind as dead weight. Those shadowed directories are reported
 separately so they are not mistaken for the live cache.
+
+Each pex root is also checked for two hazards no size limit catches: resolve
+staging directories left behind by interrupted runs, and cache layout shards
+that a given `pex3` cannot see (its `cache prune` then deletes bootstraps that
+live entries still use). The layout check runs `pex3` only when `--pex3` names
+one, and only against an empty temporary root.
 """
 
 from __future__ import annotations
@@ -19,7 +25,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any
@@ -44,6 +52,18 @@ CONFIG_KEYS = {
     "named_caches": "named_caches_dir",
     "local_store": "local_store_dir",
 }
+
+# Pex roots are version-sharded: `unzipped_pexes/<v>` and `venvs/<v>` hold the
+# root entries, while the bootstraps and user code they point at live in
+# unversioned directories. `pex3 cache prune` only enumerates the shards of its
+# own version, so any other populated shard makes its "unused" verdict wrong.
+PEX_ROOT_ENTRY_KINDS = ("unzipped_pexes", "venvs")
+
+# Labels `pex3 cache info` prints for those kinds, e.g. "Virtual Environments: venvs/3".
+PEX3_INFO_LABELS = {"Unzipped PEXes": "unzipped_pexes", "Virtual Environments": "venvs"}
+
+PEX3_TIMEOUT_SECONDS = 120
+STAGING_PATHS_REPORTED = 20
 
 
 def platform_cache_dir(home: Path) -> Path:
@@ -440,7 +460,121 @@ def inspect_reported_dir(name: str, path: Path, kind: str, warnings: list[str]) 
     }
 
 
-def build_report(cwd: Path, home: Path, limits: dict[str, int], apply: bool) -> tuple[dict[str, Any], int]:
+def _has_entries(path: Path, warnings: list[str]) -> bool:
+    try:
+        with os.scandir(path) as entries:
+            return any(True for _ in entries)
+    except OSError as exc:
+        warnings.append(f"Could not list {path}: {exc}")
+        # Unknown counts as populated: the prune check must fail closed.
+        return True
+
+
+def populated_layout_shards(root: Path, warnings: list[str]) -> list[str]:
+    """Root-entry shards of a pex root that hold anything, as "<kind>/<version>"."""
+    shards: list[str] = []
+    for kind in PEX_ROOT_ENTRY_KINDS:
+        base = root / kind
+        if not base.is_dir():
+            continue
+        try:
+            children = sorted(base.iterdir())
+        except OSError as exc:
+            warnings.append(f"Could not list {base}: {exc}")
+            shards.append(f"{kind}/?")
+            continue
+        for child in children:
+            if child.is_dir() and _has_entries(child, warnings):
+                shards.append(f"{kind}/{child.name}")
+    return shards
+
+
+def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
+    """Resolve staging dirs under `downloads/<n>/.tmp/`.
+
+    Pex removes a `resolver_download.*` directory when the resolve exits
+    cleanly; an interrupted or killed run leaves it behind, and nothing bounds
+    or collects it. A live resolve also owns one, so this is a report only.
+    """
+    downloads = root / "downloads"
+    found = sorted(downloads.glob("*/.tmp/resolver_download.*")) if downloads.is_dir() else []
+    dirs = [path for path in found if path.is_dir() and not path.is_symlink()]
+    size = 0
+    oldest: float | None = None
+    for path in dirs:
+        size += int(directory_stats(path, warnings)["size_bytes"])
+        try:
+            mtime = path.lstat().st_mtime
+        except OSError:
+            continue
+        oldest = mtime if oldest is None else min(oldest, mtime)
+    return {
+        "count": len(dirs),
+        "size_bytes": size,
+        "size_mb": round(size / BYTES_PER_MB, 3),
+        "oldest_mtime": oldest,
+        "paths": [str(path) for path in dirs[:STAGING_PATHS_REPORTED]],
+    }
+
+
+def pex3_layout(pex3: str, warnings: list[str]) -> list[str] | None:
+    """Ask a pex3 which root-entry shards it reads.
+
+    Runs `pex3 cache info` against an empty temporary pex root, so no real
+    cache is walked or written. Returns None when the answer is unusable.
+    """
+    # POSIX splitting would eat the backslashes of a Windows path; non-POSIX
+    # mode keeps them but also keeps the quotes, which are stripped here.
+    posix = os.name != "nt"
+    command = [part if posix else part.strip('"') for part in shlex.split(pex3, posix=posix)]
+    if not command:
+        warnings.append("--pex3 was empty; the prune check was skipped.")
+        return None
+    with tempfile.TemporaryDirectory(prefix="pex3-layout.") as tmp:
+        argv = [*command, "cache", "info", "--pex-root", str(Path(tmp) / "probe")]
+        try:
+            completed = subprocess.run(
+                argv,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=PEX3_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            warnings.append(f"Could not run {' '.join(argv)}: {exc}; the prune check was skipped.")
+            return None
+    if completed.returncode != 0:
+        details = (completed.stderr or completed.stdout).strip().splitlines()
+        suffix = f": {details[-1]}" if details else ""
+        warnings.append(f"{' '.join(command)} cache info exited {completed.returncode}{suffix}")
+        return None
+
+    shards: list[str] = []
+    for line in completed.stdout.splitlines():
+        label, separator, value = line.partition(": ")
+        kind = PEX3_INFO_LABELS.get(label.strip()) if separator else None
+        if kind and value.strip().startswith(kind + "/"):
+            shards.append(value.strip())
+    if sorted(shard.split("/", 1)[0] for shard in shards) != sorted(PEX_ROOT_ENTRY_KINDS):
+        warnings.append(
+            f"Could not read the cache layout from `{' '.join(command)} cache info`; "
+            "the prune check was skipped."
+        )
+        return None
+    return shards
+
+
+def prune_check(shards: list[str], pex3_reads: list[str] | None) -> dict[str, Any]:
+    if pex3_reads is None:
+        return {"pex3_reads": None, "unseen_shards": None, "prune_safe": None}
+    unseen = [shard for shard in shards if shard not in pex3_reads]
+    return {"pex3_reads": pex3_reads, "unseen_shards": unseen, "prune_safe": not unseen}
+
+
+def build_report(
+    cwd: Path, home: Path, limits: dict[str, int], apply: bool, pex3: str | None = None
+) -> tuple[dict[str, Any], int]:
     warnings: list[str] = []
     home = home.expanduser().resolve()
     buildroot = find_buildroot(cwd)
@@ -517,6 +651,40 @@ def build_report(cwd: Path, home: Path, limits: dict[str, int], apply: bool) -> 
         if nested and limits.get("named_caches") is not None:
             entry["note"] = "deleted with named_caches when that limit is exceeded"
 
+    pex3_reads = pex3_layout(pex3, warnings) if pex3 is not None and pex_roots else None
+    unsafe_roots: list[str] = []
+    leaked_roots: list[str] = []
+    for entry in pex_roots:
+        root = Path(str(entry["path"]))
+        shards = populated_layout_shards(root, warnings)
+        entry["layout_shards"] = shards
+        entry.update(prune_check(shards, pex3_reads))
+        entry["leaked_resolver_staging"] = leaked_resolver_staging(root, warnings)
+        if entry["prune_safe"] is False:
+            unsafe_roots.append(f"{root} ({', '.join(entry['unseen_shards'])})")
+        if entry["leaked_resolver_staging"]["count"]:
+            leaked_roots.append(str(root))
+
+    if unsafe_roots:
+        warnings.append(
+            f"Do not run this pex3's `cache prune` on: {'; '.join(unsafe_roots)}. "
+            f"It reads only {', '.join(pex3_reads or [])}, so it would treat the bootstraps "
+            "used by the listed shards as unused and delete them, breaking every Pants run "
+            "with `No module named 'pex'`. Use the pex version Pants runs ([pex-cli].version)."
+        )
+    elif pex3 is None and any(entry["layout_shards"] for entry in pex_roots):
+        warnings.append(
+            "Before any `pex3 cache prune`, rerun with --pex3 '<that pex3 command>' "
+            "to check that it can see every populated layout shard."
+        )
+    if leaked_roots:
+        warnings.append(
+            "Leaked pex resolve staging (from interrupted runs) found in: "
+            + ", ".join(leaked_roots)
+            + ". Remove `downloads/*/.tmp/resolver_download.*` only while no Pants or pex "
+            "process is running; a live resolve uses one."
+        )
+
     shadowed_caches: list[dict[str, Any]] = []
     seen_shadowed: set[str] = set()
     for name in CACHE_NAMES:
@@ -587,6 +755,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help=f"Delete only when NAME exceeds MB. Names: {', '.join(CACHE_NAMES)}.",
     )
     parser.add_argument("--apply", action="store_true", help="Delete cache directories that exceed explicit limits.")
+    parser.add_argument(
+        "--pex3",
+        metavar="COMMAND",
+        help=(
+            "pex3 command you intend to prune with, e.g. 'pex3' or "
+            "'uvx --from pex[management]==2.95.1 pex3'. Reports per pex root whether its "
+            "`cache prune` can see every populated layout shard (prune_safe)."
+        ),
+    )
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output.")
     args = parser.parse_args(argv)
     try:
@@ -598,7 +775,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    result, exit_code = build_report(args.cwd, args.home, args.limits, args.apply)
+    result, exit_code = build_report(args.cwd, args.home, args.limits, args.apply, args.pex3)
     indent = 2 if args.pretty else None
     print(json.dumps(result, indent=indent, sort_keys=True))
     return exit_code

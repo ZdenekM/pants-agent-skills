@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Install the Pants skill bundle into an agent runtime skill directory."""
+"""Install the Pants skill bundle into an agent runtime skill directory.
+
+With --check, compare an installed copy against the source instead and exit 1
+when they differ, so a stale install is found before an agent reads it.
+"""
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import filecmp
+import fnmatch
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -12,11 +19,14 @@ import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SKILL_DIR = REPO_ROOT / "skills" / "pants"
+IGNORED_PATTERNS = ("__pycache__", "*.pyc", ".pytest_cache")
+RUNTIMES = ("generic", "codex", "claude")
 
 
 def target_root_for_runtime(runtime: str) -> Path:
-    import os
-
+    if runtime == "claude":
+        claude_home = os.environ.get("CLAUDE_CONFIG_DIR")
+        return (Path(claude_home).expanduser() if claude_home else Path.home() / ".claude") / "skills"
     if runtime == "codex":
         codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
         return codex_home / "skills"
@@ -58,8 +68,41 @@ def copy_skill(source: Path, target: Path, dry_run: bool, force: bool, backup: b
     shutil.copytree(
         source,
         target,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"),
+        ignore=shutil.ignore_patterns(*IGNORED_PATTERNS),
     )
+
+
+def _ignored(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in IGNORED_PATTERNS)
+
+
+def _bundle_files(root: Path) -> set[str]:
+    """Relative paths of the files in a skill copy, following symlinks.
+
+    An install may be a tree of symlinks (a dotfiles manager linking file by
+    file); what the agent reads is the content behind them.
+    """
+    files: set[str] = set()
+    for current, dirs, names in os.walk(root, followlinks=True):
+        dirs[:] = [name for name in dirs if not _ignored(name)]
+        for name in names:
+            if not _ignored(name):
+                files.add((Path(current) / name).relative_to(root).as_posix())
+    return files
+
+
+def compare_skill(source: Path, target: Path) -> list[str]:
+    """Differences between the source bundle and an installed copy."""
+    if not target.is_dir():
+        return [f"not installed: {target}"]
+    source_files = _bundle_files(source)
+    target_files = _bundle_files(target)
+    problems = [f"missing: {name}" for name in sorted(source_files - target_files)]
+    problems += [f"extra: {name}" for name in sorted(target_files - source_files)]
+    for name in sorted(source_files & target_files):
+        if not filecmp.cmp(source / name, target / name, shallow=False):
+            problems.append(f"differs: {name}")
+    return problems
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -68,12 +111,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--target-root", type=Path, help="Directory that contains installed skills.")
     parser.add_argument(
         "--runtime",
-        choices=("generic", "codex"),
+        choices=RUNTIMES,
         default="generic",
         help=(
             "Runtime install profile. generic uses $AGENT_SKILLS_DIR or "
-            "$HOME/.agents/skills; codex uses ${CODEX_HOME:-$HOME/.codex}/skills."
+            "$HOME/.agents/skills; codex uses ${CODEX_HOME:-$HOME/.codex}/skills; "
+            "claude uses ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills."
         ),
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Compare the installed skill with the source and exit 1 if they differ. Changes nothing.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print actions without copying files.")
     parser.add_argument("--force", action="store_true", help="Replace an existing installed skill.")
@@ -85,10 +134,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.force and args.backup:
         raise SystemExit("Use either --force or --backup, not both.")
+    if args.check and (args.force or args.backup or args.dry_run):
+        raise SystemExit("--check changes nothing; do not combine it with --force, --backup, or --dry-run.")
 
     target_root = args.target_root.expanduser() if args.target_root else target_root_for_runtime(args.runtime)
     source = args.skill_dir.expanduser().resolve()
     target = target_root.expanduser() / source.name
+    if args.check:
+        problems = compare_skill(source, target)
+        for problem in problems:
+            print(problem)
+        print(f"{'Stale' if problems else 'Up to date'}: {target} (source {source})")
+        return 1 if problems else 0
     copy_skill(source, target, args.dry_run, args.force, args.backup)
     return 0
 

@@ -25,6 +25,38 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
 
 ## Entries
 
+### 2026-12-01 - How Agents Run Pants, Mined From Session Transcripts
+
+- Context: one workstation, several Pants 2.28-2.32 repositories, about five
+  months of Claude Code transcripts (522 sessions, about 8,300 Pants commands)
+  and 88 Codex sessions, scanned with deterministic regexes.
+- Observed:
+  - The skill was loaded in 3 of the 522 Claude sessions that ran Pants, and
+    read in 48 of the 88 Codex sessions. The Codex copy was months older than
+    the repository; nothing reported it.
+  - 2,641 Pants commands were piped into `tail`, `head`, or `grep`; 158 of them
+    kept the Pants exit status (`pipefail` or `PIPESTATUS`).
+  - 2,319 were wrapped in `timeout N`, and 10 hit the agent's own command time
+    limit. Interrupted runs leave pex `resolver_download.*` staging behind; on
+    this machine that had once reached 25 GB.
+  - 7 read-only Codex review sessions failed at Pants startup with
+    `Read-only file system` in the launcher cache.
+  - `PANTS_CONCURRENT=True` appeared about 160 times, mostly to get past the
+    pantsd lock.
+  - A `pex3 cache prune` run with a newer pex than Pants vendors deleted every
+    bootstrap and broke all Pants goals (`No module named 'pex'`). Verified
+    on 2026-12-01: pex 2.95.1 (Pants 2.32) reads `unzipped_pexes/3` and
+    `venvs/3`, pex 2.107.1 reads `/5`.
+- Risk:
+  - Agents report green on red runs, kill long runs and leak disk, retry Pants
+    where it cannot start, and the skill's own prune recipe could reproduce the
+    bootstrap loss.
+- Candidate skill change: new `references/running-pants-from-agents.md` and a
+  short SKILL.md section; pex layout check (`--pex3`) and leaked-staging report
+  in the cache helper; read-only hint in the probe; `install_skill.py --check`
+  and a `claude` runtime profile.
+- Status: promoted to the files named above.
+
 ### 2026-06-02 - Run Dependency Import Checks Inside The Pants Resolve
 
 - Context: Python API repository with Pants 2.32, one strict user resolve, no

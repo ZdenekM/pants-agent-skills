@@ -49,8 +49,20 @@ python scripts/install_skill.py --runtime codex --dry-run
 python scripts/install_skill.py --runtime codex --backup
 ```
 
+A `claude` profile targets `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills` the
+same way.
+
 Existing installations are not overwritten unless `--force` or `--backup` is
 provided.
+
+Installed copies go stale silently, and an agent reads whatever copy its runtime
+has. `--check` compares an installed copy with the source, file by file and
+through symlinks, changes nothing, and exits 1 with the differing paths:
+
+```bash
+python scripts/install_skill.py --runtime codex --check
+python scripts/install_skill.py --target-root /path/to/agent/skills --check
+```
 
 ## Validate
 
@@ -73,7 +85,10 @@ still create local cache or daemon state such as `.pants.d/`.
 
 `skills/pants/scripts/pants_cache_maintenance.py` reports Pants cache directory
 sizes by default. It only deletes cache directories when `--apply` and explicit
-per-cache `--limit NAME=MB` controls are provided.
+per-cache `--limit NAME=MB` controls are provided. For each pex root it also
+reports leaked resolve staging and the populated layout shards; with
+`--pex3 COMMAND` it says whether that `pex3 cache prune` can see all of them
+(`prune_safe`), running the given `pex3` only against an empty temporary root.
 
 ## Development Notes
 
