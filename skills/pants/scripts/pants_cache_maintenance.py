@@ -12,7 +12,7 @@ file can redirect the cache elsewhere and leave the directory named in
 separately so they are not mistaken for the live cache.
 
 Each pex root is also checked for two hazards no size limit catches: resolve
-staging directories left behind by interrupted runs, and cache layout shards
+staging directories that a run ending abruptly mid-resolve leaves behind, and cache layout shards
 that a given `pex3` cannot see (its `cache prune` then deletes bootstraps that
 live entries still use). The layout check runs `pex3` only when `--pex3` names
 one; its `cache info` is pointed at an empty temporary root, though the command
@@ -528,7 +528,7 @@ def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
     """Resolve staging dirs under `downloads/<n>/.tmp/`.
 
     Pex removes a `resolver_download.*` directory when the resolve exits
-    cleanly; an interrupted or killed run leaves it behind, and nothing bounds
+    cleanly; a run that ends abruptly mid-resolve leaves it behind, and nothing bounds
     or collects it. A live resolve also owns one, so this is a report only.
     `complete` is False when part of `downloads` could not be read, so the
     count may be low.

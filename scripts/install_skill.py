@@ -32,7 +32,8 @@ def backup_path_for(target: Path, timestamp: str) -> Path:
     SKILL.md under its root, so a backup next to the install is a second,
     stale copy of the same skill that the agent may pick instead.
     """
-    root = target.parent.resolve()
+    # absolute(), not resolve(): a symlinked skills root keeps its backups beside the link.
+    root = Path(os.path.normpath(target.parent.absolute()))
     if root.parent == root:
         raise SystemExit(f"Cannot place backups beside the filesystem root: {root}")
     backups = root.with_name(f"{root.name}-backups")

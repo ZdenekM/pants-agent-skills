@@ -147,10 +147,10 @@ prune with, then use that same command:
 
 ```bash
 pants --no-pantsd help-advanced pex-cli    # the `version` Pants runs, e.g. v2.95.1
-PEX3="uvx --from pex[management]==2.95.1 pex3"
-python <skill-dir>/scripts/pants_cache_maintenance.py --pretty --pex3 "$PEX3"
-$PEX3 cache prune --older-than "60 days" -n --pex-root <root>
-$PEX3 cache prune --older-than "60 days" --pex-root <root>
+PEX3=(uvx --from 'pex[management]==2.95.1' pex3)    # bash array: one command, quoted once
+python <skill-dir>/scripts/pants_cache_maintenance.py --pretty --pex3 "${PEX3[*]}"
+"${PEX3[@]}" cache prune --older-than "60 days" -n --pex-root <root>
+"${PEX3[@]}" cache prune --older-than "60 days" --pex-root <root>
 ```
 
 Prune a root only when the helper reports `"prune_safe": true` for it.
