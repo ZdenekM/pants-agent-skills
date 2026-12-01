@@ -143,17 +143,28 @@ wheels too when both use the same `installed_wheels` shard. On a Pants-managed
 root every Pants goal then fails with `ModuleNotFoundError: No module named
 'pex'`. The dry run lists those entries as ordinary unused dependencies, so it
 does not flag the problem. Check the layout with the exact command you will
-prune with, then use that same command:
+prune with:
 
 ```bash
 pants --no-pantsd help-advanced pex-cli    # the `version` Pants runs, e.g. v2.95.1
-PEX3=(uvx --from 'pex[management]==2.95.1' pex3)    # bash array: one command, quoted once
-python <skill-dir>/scripts/pants_cache_maintenance.py --pretty --pex3 "${PEX3[*]}"
+PEX3=(uvx --from 'pex[management]==2.95.1' pex3)    # bash array: one command, used for every step
+python <skill-dir>/scripts/pants_cache_maintenance.py --pretty --pex3 "$(printf '%q ' "${PEX3[@]}")"
+```
+
+Stop here unless the helper reports `"prune_safe": true` for the root you mean
+to prune. `shared_shards` names stores that are symlinks out of the root,
+which other roots' entries may use; such a root is never safe.
+
+Then preview with that same command, review the list, and only then prune:
+
+```bash
 "${PEX3[@]}" cache prune --older-than "60 days" -n --pex-root <root>
+```
+
+```bash
 "${PEX3[@]}" cache prune --older-than "60 days" --pex-root <root>
 ```
 
-Prune a root only when the helper reports `"prune_safe": true` for it.
 `unreached_shards` lists shards that pex3 leaves alone, which that prune will
 not reclaim. A root that also holds a populated root-entry shard of an older
 layout, such as `venvs/1` next to `venvs/3`, stays unsafe for every single
@@ -170,7 +181,7 @@ bootstrap, downloading wheels again if the prune removed them.
 
 The `-n` preview is not fully read-only in every pex version: pex 2.95.1, for
 example, still runs `pip cache remove` for unused wheels when no PEX entry is
-old enough to prune. Drop `-n` only after reviewing the dry run. Prune each root separately: the
+old enough to prune. Prune each root separately: the
 Pants-managed one at `<named_caches_dir>/pex_root`, and any user-level
 `PEX_ROOT` (current pex defaults to the platform cache directory; older
 versions used `~/.pex`). Never prune while a Pants command is running, and note

@@ -139,6 +139,33 @@ class PantsRepoProbeTest(unittest.TestCase):
             # A second command would fail the same way: only --version runs.
             self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["--version"])
 
+    @unittest.skipIf(os.name == "nt", "POSIX runner script")
+    def test_timeout_stops_further_pants_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            buildroot = Path(tmp) / "repo"
+            shutil.copytree(FIXTURE, buildroot)
+            runner = buildroot / "pants"
+            calls = Path(tmp) / "calls.txt"
+            runner.write_text(
+                f"#!{sys.executable}\nimport sys, time\n"
+                f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            runner.chmod(runner.stat().st_mode | stat.S_IXUSR)
+
+            completed = subprocess.run(
+                [sys.executable, str(PROBE), "--cwd", str(buildroot), "--timeout", "0.5"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+            )
+
+            self.assertTrue(json.loads(completed.stdout)["warnings"])
+            # A run that timed out may still hold the lock: nothing else is started.
+            self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["--version"])
+
     def test_files_only_does_not_require_pants_on_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             buildroot = Path(tmp) / "repo"

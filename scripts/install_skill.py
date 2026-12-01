@@ -14,6 +14,7 @@ import fnmatch
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 
 
@@ -37,6 +38,13 @@ def backup_path_for(target: Path, timestamp: str) -> Path:
     if root.parent == root:
         raise SystemExit(f"Cannot place backups beside the filesystem root: {root}")
     backups = root.with_name(f"{root.name}-backups")
+    # The lexical answer can differ from the physical one (`..` after a symlink).
+    real_root = os.path.realpath(target.parent)
+    real_backups = os.path.realpath(backups)
+    if os.path.dirname(real_root) == real_root:
+        raise SystemExit(f"Cannot place backups beside the filesystem root: {target.parent}")
+    if real_backups == real_root or real_backups.startswith(real_root.rstrip(os.sep) + os.sep):
+        raise SystemExit(f"Backups for {target} would land inside the skills root {real_root}")
     candidate = backups / f"{target.name}.backup.{timestamp}"
     counter = 1
     while candidate.exists():
@@ -50,8 +58,8 @@ def target_root_for_runtime(runtime: str) -> Path:
         claude_home = os.environ.get("CLAUDE_CONFIG_DIR")
         return (Path(claude_home).expanduser() if claude_home else Path.home() / ".claude") / "skills"
     if runtime == "codex":
-        codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-        return codex_home / "skills"
+        codex_home = os.environ.get("CODEX_HOME")  # empty counts as unset, as in Codex
+        return (Path(codex_home).expanduser() if codex_home else Path.home() / ".codex") / "skills"
     if runtime != "generic":
         raise SystemExit(f"Unknown runtime profile: {runtime}")
 
@@ -130,12 +138,23 @@ def _bundle_files(root: Path) -> set[str]:
 
 def compare_skill(source: Path, target: Path) -> list[str]:
     """Differences between the source bundle and an installed copy."""
+    # Not Path.glob() or Path.is_dir(): they hide permission errors, and the
+    # check must then fail rather than pass.
+    try:
+        with os.scandir(target.parent) as entries:
+            names = sorted(entry.name for entry in entries)
+    except (FileNotFoundError, NotADirectoryError):
+        names = []
     problems = [
-        f"duplicate copy the runtime also loads: {sibling}"
-        for sibling in sorted(target.parent.glob(f"{target.name}.backup.*"))
-        if (sibling / "SKILL.md").exists()
+        f"duplicate copy the runtime also loads: {target.parent / name}"
+        for name in names
+        if fnmatch.fnmatchcase(name, f"{target.name}.backup.*") and os.path.lexists(target.parent / name / "SKILL.md")
     ]
-    if not target.is_dir():
+    try:
+        installed = stat.S_ISDIR(os.stat(target).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        installed = False
+    if not installed:
         return [f"not installed: {target}", *problems]
     source_files = _bundle_files(source)
     target_files = _bundle_files(target)
@@ -181,11 +200,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    if args.force and args.backup:
-        raise SystemExit("Use either --force or --backup, not both.")
     if args.check and (args.force or args.backup or args.dry_run):
         print("--check changes nothing; do not combine it with --force, --backup, or --dry-run.", file=sys.stderr)
         return CHECK_ERROR
+    if args.force and args.backup:
+        raise SystemExit("Use either --force or --backup, not both.")
 
     target_root = args.target_root.expanduser() if args.target_root else target_root_for_runtime(args.runtime)
     source = args.skill_dir.expanduser().resolve()

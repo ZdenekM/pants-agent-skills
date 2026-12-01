@@ -16,12 +16,15 @@ the Pants process itself, then read the log:
 rc=0; pants test <spec> > <log> 2>&1 || rc=$?
 echo "pants exit=$rc" >> <log>
 tail -40 <log>
+exit "$rc"    # in a script or detached job, so whatever waits on it sees the Pants result
 ```
 
-The `|| rc=$?` keeps the code even when the shell runs with `set -e`. In a
-pipeline, read `${PIPESTATUS[0]}` immediately after it; `set -o pipefail` is
-not enough, because it reports the last failing stage, so a passing run
-followed by a `grep` that matches nothing still fails. Never take the
+The `|| rc=$?` keeps the code even when the shell runs with `set -e`. Without
+`set -e`, a pipeline's `${PIPESTATUS[0]}` read immediately after it also works;
+under `set -e -o pipefail` the shell exits on the failed pipeline before that
+line runs, so use the log recipe there. `set -o pipefail` alone is not enough:
+it reports the last failing stage, so a passing run followed by a `grep` that
+matches nothing still fails. Never take the
 verdict from the shell's last command or from a "command finished"
 notification; both describe the wrapper, not the goal. Use a log path unique to
 the session, since other sessions may run Pants at the same time.
@@ -36,8 +39,8 @@ Broad specs such as `::` and first runs after a lockfile change can outlast an
 agent's command time limit. Start them detached with output to a log, note the
 process id, and wait for that process to exit; then read the recorded exit code.
 Do not wrap Pants in a `timeout` shorter than the run. A killed run throws away
-its work and leaves pex resolve staging behind (see `pants-troubleshooting.md`,
-"Leaked Resolve Staging").
+its work, and one killed mid-resolve leaves pex resolve staging behind (see
+`pants-troubleshooting.md`, "Leaked Resolve Staging").
 
 Before rerunning something that looks stalled, check whether the earlier Pants
 process is still alive. Adopting the running one is right; starting a second

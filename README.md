@@ -90,6 +90,7 @@ sizes by default. It only deletes cache directories when `--apply` and explicit
 per-cache `--limit NAME=MB` controls are provided. For each pex root it also
 reports leaked resolve staging and the populated layout shards; with
 `--pex3 COMMAND` it says whether that `pex3 cache prune` can see all of them
+and owns its stores alone, not through a symlink shared with another root
 (`prune_safe`). Its `cache info` is pointed at an empty temporary root; the
 command you pass may itself download pex, for example through `uvx`.
 

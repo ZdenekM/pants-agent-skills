@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -547,6 +549,73 @@ class PexRootHazardTest(unittest.TestCase):
         self.assertIs(entry["prune_safe"], False)
         self.assertFalse(entry["leaked_resolver_staging"]["complete"])
 
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_listable_but_unsearchable_shard_is_not_safe(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+        shard = self.pex_root / "venvs" / "3"
+        shard.chmod(0o444)  # names can be listed, entries cannot be looked up
+        try:
+            entry = self.entry(run_helper(self.buildroot, "--pex3", pex3))
+        finally:
+            shard.chmod(0o755)
+
+        self.assertIs(entry["prune_safe"], False)
+        self.assertEqual(entry["unseen_shards"], ["venvs/3?"])
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_pex_root_under_an_unsearchable_parent_is_reported_unsafe(self) -> None:
+        make_pex_root(self.pex_root, ["venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+        self.pex_root.parent.chmod(0)
+        try:
+            payload = run_helper(self.buildroot, "--pex3", pex3)
+        finally:
+            self.pex_root.parent.chmod(0o755)
+
+        entry = self.entry(payload)
+        self.assertIsNone(entry["exists"])
+        self.assertIs(entry["prune_safe"], False)
+
+    @unittest.skipIf(os.name == "nt", "needs symlinks")
+    def test_store_shared_through_a_symlink_is_not_safe(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+        elsewhere = self.tmp / "other_root_bootstraps"
+        shutil.move(str(self.pex_root / "bootstraps"), str(elsewhere))
+        (self.pex_root / "bootstraps").symlink_to(elsewhere, target_is_directory=True)
+
+        payload = run_helper(self.buildroot, "--pex3", pex3)
+
+        entry = self.entry(payload)
+        self.assertEqual(entry["unseen_shards"], [])
+        self.assertIn("bootstraps", entry["shared_shards"])
+        self.assertIs(entry["prune_safe"], False)
+        self.assertTrue(any("Skip this root" in str(item) for item in payload["warnings"]), payload["warnings"])
+
+    def test_pex3_path_with_a_space_is_checked(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
+        tools = self.tmp / "Pex Tools"
+        tools.mkdir()
+        pex3 = write_fake_pex3(tools, unzipped="3", venvs="3")
+
+        self.assertIs(self.entry(run_helper(self.buildroot, "--pex3", pex3))["prune_safe"], True)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_unsearchable_staging_dir_marks_the_count_incomplete(self) -> None:
+        make_pex_root(self.pex_root, ["venvs/3"])
+        tmp_dir = self.pex_root / "downloads" / "1" / ".tmp"
+        (tmp_dir / "resolver_download.abc123").mkdir(parents=True)
+        tmp_dir.chmod(0o444)
+        try:
+            payload = run_helper(self.buildroot)
+        finally:
+            tmp_dir.chmod(0o755)
+
+        leaked = self.entry(payload)["leaked_resolver_staging"]
+        self.assertEqual(leaked["count"], 0)
+        self.assertFalse(leaked["complete"])
+
     def test_leaked_resolver_staging_is_reported_not_deleted(self) -> None:
         make_pex_root(self.pex_root, ["venvs/3"])
         staging = self.pex_root / "downloads" / "1" / ".tmp" / "resolver_download.abc123"
@@ -562,6 +631,35 @@ class PexRootHazardTest(unittest.TestCase):
         self.assertEqual(leaked["paths"], [str(staging)])
         self.assertTrue(staging.is_dir())
         self.assertTrue(any("resolver_download" in str(item) for item in payload["warnings"]))
+
+
+def load_cache_helper():
+    spec = importlib.util.spec_from_file_location("pants_cache_maintenance", CACHE_HELPER)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "path", [str(CACHE_HELPER.parent), *sys.path]):
+        spec.loader.exec_module(module)
+    return module
+
+
+class PexRootInProcessTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.helper = load_cache_helper()
+
+    def test_permission_error_is_unknown_even_where_is_dir_says_false(self) -> None:
+        # Python 3.14's Path.is_dir() returns False on EACCES instead of raising.
+        denied = PermissionError(13, "Permission denied")
+        warnings: list[str] = []
+        with mock.patch.object(Path, "is_dir", return_value=False), mock.patch.object(
+            self.helper.os, "stat", side_effect=denied
+        ):
+            self.assertIsNone(self.helper._is_dir(Path("/pex_root/venvs"), warnings))
+        self.assertTrue(warnings)
+
+    def test_temporary_root_failure_skips_the_check_only(self) -> None:
+        warnings: list[str] = []
+        with mock.patch.object(self.helper.tempfile, "TemporaryDirectory", side_effect=OSError(28, "No space")):
+            self.assertIsNone(self.helper.pex3_layout("pex3", warnings))
+        self.assertTrue(any("prune check was skipped" in item for item in warnings), warnings)
 
 
 class ConfigResolutionEdgeCaseTest(unittest.TestCase):

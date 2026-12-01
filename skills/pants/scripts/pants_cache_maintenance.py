@@ -326,12 +326,17 @@ def directory_stats(path: Path, warnings: list[str]) -> dict[str, Any]:
     total will not match `du -s` exactly.
     """
     empty = {"size_bytes": 0, "apparent_size_bytes": 0, "file_count": 0, "newest_mtime": None}
-    if not path.exists():
-        return empty
-    # is_dir() follows symlinks on purpose: relocating a cache to a bigger disk
-    # and leaving a symlink behind is normal, and such a cache must still be
+    # Following symlinks on purpose: relocating a cache to a bigger disk and
+    # leaving a symlink behind is normal, and such a cache must still be
     # measured. Deleting through the symlink stays refused.
-    if not path.is_dir():
+    try:
+        is_dir = stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return empty
+    except OSError as exc:
+        warnings.append(f"Could not measure {path}: {exc}")
+        return empty
+    if not is_dir:
         warnings.append(f"{path} is not a directory; skipping size traversal.")
         return empty
 
@@ -457,7 +462,7 @@ def inspect_reported_dir(name: str, path: Path, kind: str, warnings: list[str]) 
         "name": name,
         "path": str(path),
         "kind": kind,
-        "exists": path.exists(),
+        "exists": _is_dir(path, []),  # None = could not be inspected
         **_size_fields(stats),
     }
 
@@ -488,11 +493,34 @@ def _is_dir(path: Path, warnings: list[str]) -> bool | None:
         return None
 
 
+def _traversable(path: Path, depth: int, warnings: list[str]) -> bool:
+    """Whether every entry `depth` levels below path can be listed and stat'ed.
+
+    Pex enumerates root entries by looking up each child of a shard (and the
+    venvs short-link index below it); a shard it can list but not search
+    hides those entries from it, and with them the dependencies they use.
+    """
+    try:
+        with os.scandir(path) as listing:
+            entries = list(listing)
+        for entry in entries:
+            entry.stat(follow_symlinks=False)
+            if depth > 1 and entry.is_dir(follow_symlinks=False) and not _traversable(
+                Path(entry.path), depth - 1, warnings
+            ):
+                return False
+    except OSError as exc:
+        warnings.append(f"Could not traverse {path}: {exc}")
+        return False
+    return True
+
+
 def populated_shards(root: Path, kind: str, warnings: list[str]) -> list[str]:
     """Version shards of one pex cache kind that hold anything, as "<kind>/<version>".
 
     A shard that cannot be inspected is reported with a trailing "?" (or as
-    "<kind>/?" when even its name is unknown). Such a name never equals a shard
+    "<kind>/?" when even its name is unknown); so is a root-entry shard whose
+    entries cannot be traversed two levels down. Such a name never equals a shard
     pex3 reads, so a prune check built on it fails closed.
     """
     base = root / kind
@@ -512,6 +540,8 @@ def populated_shards(root: Path, kind: str, warnings: list[str]) -> list[str]:
         if state is False:
             continue
         has_entries = _has_entries(child, warnings) if state else None
+        if has_entries and kind in PEX_ROOT_ENTRY_KINDS and not _traversable(child, 2, warnings):
+            has_entries = None
         if has_entries is None:
             shards.append(f"{kind}/{child.name}?")
         elif has_entries:
@@ -559,7 +589,16 @@ def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
             except OSError as exc:
                 warnings.append(f"Could not list {staging_parent}: {exc}")
                 complete = False
-    dirs = [path for path in found if not path.is_symlink() and _is_dir(path, warnings)]
+    dirs: list[Path] = []
+    for path in found:
+        try:
+            if stat.S_ISDIR(path.lstat().st_mode):
+                dirs.append(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            warnings.append(f"Could not inspect {path}: {exc}")
+            complete = False
     size = 0
     oldest: float | None = None
     for path in dirs:
@@ -649,22 +688,40 @@ def prune_check(root: Path, layout: dict[str, str] | None, warnings: list[str]) 
 
     Unsafe when a populated root-entry shard is not one pex3 reads: it then
     sees the dependencies those entries use as unused and deletes them.
+    Also unsafe when a cache kind or shard pex3 reads is a symlink out of the
+    root (`shared_shards`): another root's entries may use what it deletes.
     Populated shards of other kinds that pex3 does not read are harmless but
     are never reclaimed by that prune (`unreached_shards`).
     """
     if layout is None:
-        return {"pex3_reads": None, "unseen_shards": None, "unreached_shards": None, "prune_safe": None}
+        return {
+            "pex3_reads": None,
+            "unseen_shards": None,
+            "unreached_shards": None,
+            "shared_shards": None,
+            "prune_safe": None,
+        }
     unseen: list[str] = []
     unreached: list[str] = []
     for kind, read in sorted(layout.items()):
         for shard in populated_shards(root, kind, warnings):
             if shard != read:
                 (unseen if kind in PEX_ROOT_ENTRY_KINDS else unreached).append(shard)
+    # pex3 checks references only from this root's entries; a store that is a
+    # symlink out of the root may also serve another root's entries.
+    root_real = os.path.realpath(root)
+    shared = [
+        name
+        for name in sorted({*layout, *layout.values()})
+        if os.path.lexists(root / name)
+        and not os.path.realpath(root / name).startswith(root_real + os.sep)
+    ]
     return {
         "pex3_reads": [layout[kind] for kind in PEX_ROOT_ENTRY_KINDS],
         "unseen_shards": unseen,
         "unreached_shards": unreached,
-        "prune_safe": not unseen,
+        "shared_shards": shared,
+        "prune_safe": not unseen and not shared,
     }
 
 
@@ -736,7 +793,8 @@ def build_report(
     pex_roots = [
         inspect_reported_dir(name, path, kind, warnings)
         for name, path, kind in pex_root_paths
-        if path.exists()
+        # Keep a root that cannot be inspected: its shards then read "?" and the prune check fails closed.
+        if _is_dir(path, warnings) is not False
     ]
     # A pex root nested inside a cache category is removed along with it. Say so
     # rather than letting it vanish from the report.
@@ -763,15 +821,32 @@ def build_report(
         )
         if entry["prune_safe"] is False:
             consequence = (
-                "Pants then fails with `No module named 'pex'`"
+                "Pants can then fail with `No module named 'pex'`"
                 if entry["kind"] == "pants_managed"
                 else "whatever uses those entries can then fail"
             )
+            unseen = entry["unseen_shards"]
+            reasons = []
+            if unseen:
+                reasons.append(
+                    f"it cannot see the root entries in {', '.join(unseen)} (\"?\" = could not be inspected)"
+                )
+            if entry["shared_shards"]:
+                reasons.append(
+                    f"{', '.join(entry['shared_shards'])} lead out of the root and may serve another root's entries"
+                )
+            # Another writer helps only when the root holds a single other layout.
+            mixed = any(shard in entry["pex3_reads"] for shard in entry["layout_shards"])
+            other_layout = unseen and not mixed and not any(shard.endswith("?") for shard in unseen)
+            remedy = (
+                f"Check {writer} instead."
+                if other_layout and not entry["shared_shards"]
+                else "Skip this root until a fresh check reports it safe."
+            )
             warnings.append(
-                f"Do not run this pex3's `cache prune` on {root}: it cannot read the root entries in "
-                f"{', '.join(entry['unseen_shards'])} (\"?\" = could not be inspected), so it can treat the "
-                "dependencies they use (bootstraps, user code, and installed wheels when that shard is "
-                f"shared) as unused and delete them; {consequence}. Use {writer}."
+                f"Do not run this pex3's `cache prune` on {root}: {'; '.join(reasons)}. It can treat "
+                "dependencies those entries use (bootstraps, user code, installed wheels) as unused and "
+                f"delete them; {consequence}. {remedy}"
             )
         elif entry["prune_safe"] and entry["unreached_shards"]:
             warnings.append(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 import os
 import shutil
@@ -198,6 +199,8 @@ class InstallSkillTest(unittest.TestCase):
 
             self.assertEqual(completed.returncode, 1)
             self.assertIn("extra: alias/sources.md", completed.stdout)
+            # A global visited set would skip whichever spelling comes second.
+            self.assertNotIn("missing:", completed.stdout)
 
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
     def test_unreadable_directory_fails_the_check_instead_of_passing(self) -> None:
@@ -216,11 +219,41 @@ class InstallSkillTest(unittest.TestCase):
 
     def test_check_with_force_is_a_usage_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            completed = self.run_installer(
-                ["--target-root", str(Path(tmp) / "skills"), "--check", "--force"], check=False
+            for flags in (["--force"], ["--force", "--backup"], ["--dry-run"]):
+                with self.subTest(flags=flags):
+                    completed = self.run_installer(
+                        ["--target-root", str(Path(tmp) / "skills"), "--check", *flags], check=False
+                    )
+
+                    self.assertEqual(completed.returncode, 2)
+
+    def test_empty_codex_home_means_the_default_not_the_current_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "HOME": tmp, "CODEX_HOME": ""}
+            completed = subprocess.run(
+                [sys.executable, str(INSTALLER), "--runtime", "codex", "--skill-dir", "skills/pants", "--check"],
+                cwd=REPO_ROOT,
+                text=True,
+                stdout=subprocess.PIPE,
+                env=env,
+                check=False,
             )
 
-            self.assertEqual(completed.returncode, 2)
+            self.assertEqual(completed.returncode, 1, completed.stdout)
+            self.assertIn(str(Path(tmp) / ".codex" / "skills" / "pants"), completed.stdout)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_unlistable_skills_root_fails_the_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            target_root.chmod(0o111)  # the install can be reached, its siblings cannot be listed
+            try:
+                completed = self.run_installer(["--target-root", str(target_root), "--check"], check=False)
+            finally:
+                target_root.chmod(0o755)
+
+            self.assertEqual(completed.returncode, 2, completed.stdout)
 
     def test_backup_with_relative_root_lands_outside_it_and_never_collides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -282,6 +315,45 @@ class InstallSkillTest(unittest.TestCase):
             installed = target_root / "custom-skill"
             self.assertTrue((installed / "scripts" / "helper.py").is_file())
             self.assertFalse((installed / "scripts" / "__pycache__").exists())
+
+
+def load_installer():
+    spec = importlib.util.spec_from_file_location("install_skill", INSTALLER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BackupPathTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.installer = load_installer()
+
+    def test_existing_backup_name_gets_a_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "skills" / "pants"
+            first = self.installer.backup_path_for(target, "T")
+            first.mkdir(parents=True)
+
+            second = self.installer.backup_path_for(target, "T")
+
+            self.assertEqual(first, Path(tmp) / "skills-backups" / "pants.backup.T")
+            self.assertEqual(second, first.with_name("pants.backup.T.1"))
+
+    def test_filesystem_root_is_refused(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.installer.backup_path_for(Path(os.path.abspath(os.sep)) / "pants", "T")
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_dotdot_after_a_symlink_cannot_put_backups_inside_the_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "skills"
+            (skills / "sub").mkdir(parents=True)
+            (skills / "child").mkdir()
+            (skills / "child" / "link").symlink_to(skills / "sub", target_is_directory=True)
+
+            # Lexically skills/child, physically skills: skills/child-backups would be inside it.
+            with self.assertRaises(SystemExit):
+                self.installer.backup_path_for(skills / "child" / "link" / ".." / "pants", "T")
 
 
 if __name__ == "__main__":
