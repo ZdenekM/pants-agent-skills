@@ -593,11 +593,19 @@ class PexRootHazardTest(unittest.TestCase):
         self.assertIs(entry["prune_safe"], False)
         self.assertTrue(any("Skip this root" in str(item) for item in payload["warnings"]), payload["warnings"])
 
+    @unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "the documented recipe is bash")
     def test_pex3_path_with_a_space_is_checked(self) -> None:
         make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3"])
         tools = self.tmp / "Pex Tools"
         tools.mkdir()
-        pex3 = write_fake_pex3(tools, unzipped="3", venvs="3")
+        write_fake_pex3(tools, unzipped="3", venvs="3")
+        # The troubleshooting recipe: PEX3=(...); --pex3 "$(printf '%q ' "${PEX3[@]}")"
+        pex3 = subprocess.run(
+            ["bash", "-c", 'printf "%q " "$@"', "_", sys.executable, str(tools / "fake_pex3.py")],
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        ).stdout
 
         self.assertIs(self.entry(run_helper(self.buildroot, "--pex3", pex3))["prune_safe"], True)
 

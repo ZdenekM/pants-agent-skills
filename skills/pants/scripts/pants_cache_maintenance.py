@@ -462,9 +462,20 @@ def inspect_reported_dir(name: str, path: Path, kind: str, warnings: list[str]) 
         "name": name,
         "path": str(path),
         "kind": kind,
-        "exists": _is_dir(path, []),  # None = could not be inspected
+        "exists": _exists(path),  # None = could not be inspected
         **_size_fields(stats),
     }
+
+
+def _exists(path: Path) -> bool | None:
+    """Whether path exists (following symlinks); None when it cannot be inspected."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+    return True
 
 
 def _has_entries(path: Path, warnings: list[str]) -> bool | None:

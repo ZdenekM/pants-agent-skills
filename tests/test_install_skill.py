@@ -344,6 +344,16 @@ class BackupPathTest(unittest.TestCase):
             self.installer.backup_path_for(Path(os.path.abspath(os.sep)) / "pants", "T")
 
     @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_skills_root_that_is_physically_the_filesystem_root_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "skills"
+            link.symlink_to(os.path.abspath(os.sep), target_is_directory=True)
+
+            # Lexically <tmp>/skills; physically /, like /var/run/.. on a host where /var/run links to /run.
+            with self.assertRaises(SystemExit):
+                self.installer.backup_path_for(link / "pants", "T")
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
     def test_dotdot_after_a_symlink_cannot_put_backups_inside_the_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             skills = Path(tmp) / "skills"
