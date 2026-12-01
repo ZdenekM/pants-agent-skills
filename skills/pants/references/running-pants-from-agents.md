@@ -45,9 +45,13 @@ With pantsd (the default), invocations in one build root are serialized. A
 second one prints `Another pants invocation is running. Will wait up to 60.0
 seconds for it to finish before giving up.` and gives up after
 `[GLOBAL].pantsd_timeout_when_multiple_invocations` (60 s by default). That
-message means your own earlier command is still running; it is not a Pants
-failure.
+message means an earlier command in this build root is still running, yours or
+another session's; it is not a Pants failure. To wait for it rather than fail,
+pass `--pantsd-timeout-when-multiple-invocations=<seconds>` (`-1` waits
+without limit).
 
+The message goes on to suggest pressing Ctrl-C and rerunning with
+`PANTS_CONCURRENT=True`. That advice is for an interactive user.
 `PANTS_CONCURRENT=True` (the `--concurrent` option) runs that invocation
 without pantsd, so it does not wait. It pays the full startup cost and does not
 reduce load: every concurrent run starts its own processes. Use it for a

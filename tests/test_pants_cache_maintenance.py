@@ -401,14 +401,16 @@ assert not probe.exists() or not any(probe.iterdir()), probe
 print("Path: " + str(probe))
 print("")
 print("Bootstraps: bootstraps/0")
+print("PEX runtime bootstrap code.")
+print("Pre-installed Wheels: installed_wheels/{wheels}")
 print("Unzipped PEXes: unzipped_pexes/{unzipped}")
 print("Virtual Environments: venvs/{venvs}")
 """
 
 
-def write_fake_pex3(directory: Path, unzipped: str, venvs: str) -> str:
+def write_fake_pex3(directory: Path, unzipped: str, venvs: str, wheels: str = "3") -> str:
     script = directory / "fake_pex3.py"
-    script.write_text(FAKE_PEX3.format(unzipped=unzipped, venvs=venvs), encoding="utf-8")
+    script.write_text(FAKE_PEX3.format(unzipped=unzipped, venvs=venvs, wheels=wheels), encoding="utf-8")
     return f'"{sys.executable}" "{script}"'
 
 
@@ -481,11 +483,43 @@ class PexRootHazardTest(unittest.TestCase):
 
     def test_unusable_pex3_skips_the_check(self) -> None:
         make_pex_root(self.pex_root, ["venvs/3"])
+        failing = f'"{sys.executable}" -c "raise SystemExit(3)"'
+        unparseable = f'"{sys.executable}" -c "print(1)"'
 
-        payload = run_helper(self.buildroot, "--pex3", str(self.tmp / "no-such-pex3"))
+        for pex3 in (str(self.tmp / "no-such-pex3"), failing, unparseable, "uvx 'pex"):
+            with self.subTest(pex3=pex3):
+                payload = run_helper(self.buildroot, "--pex3", pex3)
 
-        self.assertIsNone(self.entry(payload)["prune_safe"])
-        self.assertTrue(any("prune check was skipped" in str(item) for item in payload["warnings"]))
+                self.assertIsNone(self.entry(payload)["prune_safe"])
+                self.assertTrue(
+                    any("prune check was skipped" in str(item) for item in payload["warnings"]),
+                    payload["warnings"],
+                )
+
+    def test_pex3_that_cannot_reach_older_wheels_is_safe_but_says_so(self) -> None:
+        make_pex_root(self.pex_root, ["unzipped_pexes/3", "venvs/3", "installed_wheels/2"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3", wheels="3")
+
+        payload = run_helper(self.buildroot, "--pex3", pex3)
+
+        entry = self.entry(payload)
+        self.assertIs(entry["prune_safe"], True)
+        self.assertEqual(entry["unreached_shards"], ["installed_wheels/2"])
+        self.assertTrue(any("leaves them in place" in str(item) for item in payload["warnings"]))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_unsearchable_pex_root_fails_closed_without_crashing(self) -> None:
+        make_pex_root(self.pex_root, ["venvs/3"])
+        pex3 = write_fake_pex3(self.tmp, unzipped="3", venvs="3")
+        self.pex_root.chmod(0)
+        try:
+            payload = run_helper(self.buildroot, "--pex3", pex3)
+        finally:
+            self.pex_root.chmod(0o755)
+
+        entry = self.entry(payload)
+        self.assertIs(entry["prune_safe"], False)
+        self.assertFalse(entry["leaked_resolver_staging"]["complete"])
 
     def test_leaked_resolver_staging_is_reported_not_deleted(self) -> None:
         make_pex_root(self.pex_root, ["venvs/3"])

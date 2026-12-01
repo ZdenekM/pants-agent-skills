@@ -44,7 +44,7 @@ Use the script path from the loaded or installed skill bundle, not from the targ
 
 - Take the verdict from the exit code Pants returned, not from a pipeline: `pants test <spec> | tail` reports the exit status of `tail`. Write the output to a log, record `$?`, then read the log.
 - Run long goals detached with a log and wait for the process; do not kill them with a short `timeout`. A killed run leaves leaked pex resolve staging behind.
-- `Another pants invocation is running` means an earlier command in this build root is still running. Wait for it or reuse it; `PANTS_CONCURRENT=True` skips pantsd for a deliberate overlap, it does not make parallel runs cheap.
+- `Another pants invocation is running` means an earlier command in this build root, possibly another session's, is still running. Wait for it (`--pantsd-timeout-when-multiple-invocations=-1` queues instead of giving up after 60 s) or reuse it. The message's own advice, `PANTS_CONCURRENT=True`, is meant for interactive users: it skips pantsd for a deliberate overlap and does not make parallel runs cheap.
 - Pants needs writable caches and `.pants.d`; in a read-only sandbox use the probe's `--files-only` and do not run Pants.
 
 ## BUILD, Backend, And Packaging Rules
@@ -55,7 +55,7 @@ Do not treat an ambient virtualenv, ad hoc Docker invocation, checked-in generat
 
 ## Debugging
 
-For difficult failures, add `--print-stacktrace -ldebug` and use `--keep-sandboxes=on_failure`. Inspect the sandbox contents and `__run.sh`. For daemon/cache suspicion, try `--no-pantsd` and `--no-local-cache` before deleting caches. Measure cache size before cleanup and prefer the bundled cache maintenance helper. Resolve cache locations from the effective config, not from `pants.toml` alone: `pantsrc_files` and `PANTS_*` environment variables override it, and `pants --no-pantsd help-advanced global` prints the live path and its source. A redirected cache leaves the old directory on disk at full size; treat it as a stale candidate, not as the live cache. Never run `pex3 cache prune` with a pex version other than the one Pants runs: a newer `pex3` cannot see the cache's layout shards and deletes the bootstraps every Pants goal needs. Check first with the helper's `--pex3` option. Do not remove global Pants caches unless explicitly requested.
+For difficult failures, add `--print-stacktrace -ldebug` and use `--keep-sandboxes=on_failure`. Inspect the sandbox contents and `__run.sh`. For daemon/cache suspicion, try `--no-pantsd` and `--no-local-cache` before deleting caches. Measure cache size before cleanup and prefer the bundled cache maintenance helper. Resolve cache locations from the effective config, not from `pants.toml` alone: `pantsrc_files` and `PANTS_*` environment variables override it, and `pants --no-pantsd help-advanced global` prints the live path and its source. A redirected cache leaves the old directory on disk at full size; treat it as a stale candidate, not as the live cache. Never run `pex3 cache prune` with a `pex3` that cannot read the cache's layout shards (typically a newer pex than Pants runs): it deletes the bootstraps every Pants goal needs. Check first with the helper's `--pex3` option. Do not remove global Pants caches unless explicitly requested.
 
 ## Parallel Workspaces
 

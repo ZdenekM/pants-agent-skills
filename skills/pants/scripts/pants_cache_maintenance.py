@@ -15,7 +15,8 @@ Each pex root is also checked for two hazards no size limit catches: resolve
 staging directories left behind by interrupted runs, and cache layout shards
 that a given `pex3` cannot see (its `cache prune` then deletes bootstraps that
 live entries still use). The layout check runs `pex3` only when `--pex3` names
-one, and only against an empty temporary root.
+one; its `cache info` is pointed at an empty temporary root, though the command
+itself may download pex (e.g. through uvx).
 """
 
 from __future__ import annotations
@@ -59,8 +60,8 @@ CONFIG_KEYS = {
 # own version, so any other populated shard makes its "unused" verdict wrong.
 PEX_ROOT_ENTRY_KINDS = ("unzipped_pexes", "venvs")
 
-# Labels `pex3 cache info` prints for those kinds, e.g. "Virtual Environments: venvs/3".
-PEX3_INFO_LABELS = {"Unzipped PEXes": "unzipped_pexes", "Virtual Environments": "venvs"}
+# A shard line of `pex3 cache info`, e.g. "Virtual Environments: venvs/3".
+PEX3_SHARD_LINE = re.compile(r"^[A-Za-z][^:]*: ([a-z_]+)/([0-9]+)$")
 
 PEX3_TIMEOUT_SECONDS = 120
 STAGING_PATHS_REPORTED = 20
@@ -470,23 +471,47 @@ def _has_entries(path: Path, warnings: list[str]) -> bool:
         return True
 
 
-def populated_layout_shards(root: Path, warnings: list[str]) -> list[str]:
-    """Root-entry shards of a pex root that hold anything, as "<kind>/<version>"."""
+def _is_dir(path: Path, warnings: list[str]) -> bool | None:
+    """is_dir() that reports instead of raising; None means unknown.
+
+    Before Python 3.14 pathlib only swallows ENOENT-like errors, so an
+    unsearchable directory raises PermissionError out of is_dir().
+    """
+    try:
+        return path.is_dir()
+    except OSError as exc:
+        warnings.append(f"Could not inspect {path}: {exc}")
+        return None
+
+
+def populated_shards(root: Path, kind: str, warnings: list[str]) -> list[str]:
+    """Version shards of one pex cache kind that hold anything, as "<kind>/<version>".
+
+    A shard that cannot be inspected is reported as populated ("<kind>/?" when
+    even its name is unknown), so a prune check built on it fails closed.
+    """
+    base = root / kind
+    state = _is_dir(base, warnings)
+    if state is False:
+        return []
+    if state is None:
+        return [f"{kind}/?"]
+    try:
+        children = sorted(base.iterdir())
+    except OSError as exc:
+        warnings.append(f"Could not list {base}: {exc}")
+        return [f"{kind}/?"]
     shards: list[str] = []
-    for kind in PEX_ROOT_ENTRY_KINDS:
-        base = root / kind
-        if not base.is_dir():
-            continue
-        try:
-            children = sorted(base.iterdir())
-        except OSError as exc:
-            warnings.append(f"Could not list {base}: {exc}")
-            shards.append(f"{kind}/?")
-            continue
-        for child in children:
-            if child.is_dir() and _has_entries(child, warnings):
-                shards.append(f"{kind}/{child.name}")
+    for child in children:
+        state = _is_dir(child, warnings)
+        if state is None or (state and _has_entries(child, warnings)):
+            shards.append(f"{kind}/{child.name}")
     return shards
+
+
+def populated_layout_shards(root: Path, warnings: list[str]) -> list[str]:
+    """Root-entry shards of a pex root that hold anything."""
+    return [shard for kind in PEX_ROOT_ENTRY_KINDS for shard in populated_shards(root, kind, warnings)]
 
 
 def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
@@ -495,10 +520,36 @@ def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
     Pex removes a `resolver_download.*` directory when the resolve exits
     cleanly; an interrupted or killed run leaves it behind, and nothing bounds
     or collects it. A live resolve also owns one, so this is a report only.
+    `complete` is False when part of `downloads` could not be read, so the
+    count may be low.
     """
     downloads = root / "downloads"
-    found = sorted(downloads.glob("*/.tmp/resolver_download.*")) if downloads.is_dir() else []
-    dirs = [path for path in found if path.is_dir() and not path.is_symlink()]
+    found: list[Path] = []
+    state = _is_dir(downloads, warnings)
+    complete = state is not None
+    if state:
+        try:
+            versions = sorted(downloads.iterdir())
+        except OSError as exc:
+            warnings.append(f"Could not list {downloads}: {exc}")
+            versions = []
+            complete = False
+        for version in versions:
+            staging_parent = version / ".tmp"
+            parent_state = _is_dir(staging_parent, warnings)
+            if parent_state is None:
+                complete = False
+                continue
+            if not parent_state:
+                continue
+            try:
+                found.extend(
+                    sorted(path for path in staging_parent.iterdir() if path.name.startswith("resolver_download."))
+                )
+            except OSError as exc:
+                warnings.append(f"Could not list {staging_parent}: {exc}")
+                complete = False
+    dirs = [path for path in found if not path.is_symlink() and _is_dir(path, warnings)]
     size = 0
     oldest: float | None = None
     for path in dirs:
@@ -510,6 +561,7 @@ def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
         oldest = mtime if oldest is None else min(oldest, mtime)
     return {
         "count": len(dirs),
+        "complete": complete,
         "size_bytes": size,
         "size_mb": round(size / BYTES_PER_MB, 3),
         "oldest_mtime": oldest,
@@ -517,18 +569,38 @@ def leaked_resolver_staging(root: Path, warnings: list[str]) -> dict[str, Any]:
     }
 
 
-def pex3_layout(pex3: str, warnings: list[str]) -> list[str] | None:
-    """Ask a pex3 which root-entry shards it reads.
+def _split_command(raw: str) -> list[str]:
+    """Split a command line; ValueError when quoting is unbalanced.
 
-    Runs `pex3 cache info` against an empty temporary pex root, so no real
-    cache is walked or written. Returns None when the answer is unusable.
+    POSIX splitting would eat the backslashes of a Windows path, so Windows
+    uses non-POSIX mode, which keeps quotes on the parts; they are stripped.
     """
-    # POSIX splitting would eat the backslashes of a Windows path; non-POSIX
-    # mode keeps them but also keeps the quotes, which are stripped here.
-    posix = os.name != "nt"
-    command = [part if posix else part.strip('"') for part in shlex.split(pex3, posix=posix)]
+    if os.name != "nt":
+        return shlex.split(raw)
+    parts = []
+    for part in shlex.split(raw, posix=False):
+        if len(part) >= 2 and part[0] == part[-1] and part[0] in "\"'":
+            part = part[1:-1]
+        parts.append(part)
+    return parts
+
+
+def pex3_layout(pex3: str, warnings: list[str]) -> dict[str, str] | None:
+    """Ask a pex3 which version shard of each cache kind it reads.
+
+    Returns {kind: "<kind>/<version>"} from `pex3 cache info`, which is pointed
+    at an empty temporary pex root so no real cache is walked or written. (The
+    command itself may download or install pex, e.g. through uvx.) Returns None
+    when the answer is unusable.
+    """
+    skipped = "the prune check was skipped."
+    try:
+        command = _split_command(pex3)
+    except ValueError as exc:
+        warnings.append(f"Could not parse --pex3 {pex3!r}: {exc}; {skipped}")
+        return None
     if not command:
-        warnings.append("--pex3 was empty; the prune check was skipped.")
+        warnings.append(f"--pex3 was empty; {skipped}")
         return None
     with tempfile.TemporaryDirectory(prefix="pex3-layout.") as tmp:
         argv = [*command, "cache", "info", "--pex-root", str(Path(tmp) / "probe")]
@@ -542,34 +614,47 @@ def pex3_layout(pex3: str, warnings: list[str]) -> list[str] | None:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            warnings.append(f"Could not run {' '.join(argv)}: {exc}; the prune check was skipped.")
+            warnings.append(f"Could not run {' '.join(argv)}: {exc}; {skipped}")
             return None
     if completed.returncode != 0:
         details = (completed.stderr or completed.stdout).strip().splitlines()
-        suffix = f": {details[-1]}" if details else ""
-        warnings.append(f"{' '.join(command)} cache info exited {completed.returncode}{suffix}")
+        suffix = f" ({details[-1]})" if details else ""
+        warnings.append(f"`{' '.join(command)} cache info` exited {completed.returncode}{suffix}; {skipped}")
         return None
 
-    shards: list[str] = []
+    layout: dict[str, str] = {}
     for line in completed.stdout.splitlines():
-        label, separator, value = line.partition(": ")
-        kind = PEX3_INFO_LABELS.get(label.strip()) if separator else None
-        if kind and value.strip().startswith(kind + "/"):
-            shards.append(value.strip())
-    if sorted(shard.split("/", 1)[0] for shard in shards) != sorted(PEX_ROOT_ENTRY_KINDS):
-        warnings.append(
-            f"Could not read the cache layout from `{' '.join(command)} cache info`; "
-            "the prune check was skipped."
-        )
+        match = PEX3_SHARD_LINE.match(line.strip())
+        if match:
+            layout[match.group(1)] = f"{match.group(1)}/{match.group(2)}"
+    if not all(kind in layout for kind in PEX_ROOT_ENTRY_KINDS):
+        warnings.append(f"Could not read the cache layout from `{' '.join(command)} cache info`; {skipped}")
         return None
-    return shards
+    return layout
 
 
-def prune_check(shards: list[str], pex3_reads: list[str] | None) -> dict[str, Any]:
-    if pex3_reads is None:
-        return {"pex3_reads": None, "unseen_shards": None, "prune_safe": None}
-    unseen = [shard for shard in shards if shard not in pex3_reads]
-    return {"pex3_reads": pex3_reads, "unseen_shards": unseen, "prune_safe": not unseen}
+def prune_check(root: Path, layout: dict[str, str] | None, warnings: list[str]) -> dict[str, Any]:
+    """Whether `pex3 cache prune` with this layout is safe on this root.
+
+    Unsafe when a populated root-entry shard is not one pex3 reads: it then
+    sees the dependencies those entries use as unused and deletes them.
+    Populated shards of other kinds that pex3 does not read are harmless but
+    are never reclaimed by that prune (`unreached_shards`).
+    """
+    if layout is None:
+        return {"pex3_reads": None, "unseen_shards": None, "unreached_shards": None, "prune_safe": None}
+    unseen: list[str] = []
+    unreached: list[str] = []
+    for kind, read in sorted(layout.items()):
+        for shard in populated_shards(root, kind, warnings):
+            if shard != read:
+                (unseen if kind in PEX_ROOT_ENTRY_KINDS else unreached).append(shard)
+    return {
+        "pex3_reads": [layout[kind] for kind in PEX_ROOT_ENTRY_KINDS],
+        "unseen_shards": unseen,
+        "unreached_shards": unreached,
+        "prune_safe": not unseen,
+    }
 
 
 def build_report(
@@ -651,28 +736,34 @@ def build_report(
         if nested and limits.get("named_caches") is not None:
             entry["note"] = "deleted with named_caches when that limit is exceeded"
 
-    pex3_reads = pex3_layout(pex3, warnings) if pex3 is not None and pex_roots else None
-    unsafe_roots: list[str] = []
+    layout = pex3_layout(pex3, warnings) if pex3 is not None and pex_roots else None
     leaked_roots: list[str] = []
     for entry in pex_roots:
         root = Path(str(entry["path"]))
-        shards = populated_layout_shards(root, warnings)
-        entry["layout_shards"] = shards
-        entry.update(prune_check(shards, pex3_reads))
+        entry["layout_shards"] = populated_layout_shards(root, warnings)
+        entry.update(prune_check(root, layout, warnings))
         entry["leaked_resolver_staging"] = leaked_resolver_staging(root, warnings)
-        if entry["prune_safe"] is False:
-            unsafe_roots.append(f"{root} ({', '.join(entry['unseen_shards'])})")
         if entry["leaked_resolver_staging"]["count"]:
             leaked_roots.append(str(root))
-
-    if unsafe_roots:
-        warnings.append(
-            f"Do not run this pex3's `cache prune` on: {'; '.join(unsafe_roots)}. "
-            f"It reads only {', '.join(pex3_reads or [])}, so it would treat the bootstraps "
-            "used by the listed shards as unused and delete them, breaking every Pants run "
-            "with `No module named 'pex'`. Use the pex version Pants runs ([pex-cli].version)."
+        writer = (
+            "the pex version Pants runs ([pex-cli].version)"
+            if entry["kind"] == "pants_managed"
+            else "the pex version that wrote this root"
         )
-    elif pex3 is None and any(entry["layout_shards"] for entry in pex_roots):
+        if entry["prune_safe"] is False:
+            warnings.append(
+                f"Do not run this pex3's `cache prune` on {root}: it does not read the root entries in "
+                f"{', '.join(entry['unseen_shards'])}, so it treats the dependencies they use (bootstraps, "
+                "user code, and installed wheels when that shard is shared) as unused and deletes them; "
+                f"Pants then fails with `No module named 'pex'`. Use {writer}."
+            )
+        elif entry["prune_safe"] and entry["unreached_shards"]:
+            warnings.append(
+                f"This pex3 does not read {', '.join(entry['unreached_shards'])} in {root}, so a prune "
+                f"leaves them in place; {writer} would reach them."
+            )
+
+    if pex3 is None and any(entry["layout_shards"] for entry in pex_roots):
         warnings.append(
             "Before any `pex3 cache prune`, rerun with --pex3 '<that pex3 command>' "
             "to check that it can see every populated layout shard."

@@ -154,13 +154,16 @@ def run_pants(
     except FileNotFoundError:
         return None, f"Could not run {' '.join(cmd)}: executable not found."
     except subprocess.TimeoutExpired:
-        return None, f"Timed out running {' '.join(cmd)} after {timeout:g}s."
+        return None, (
+            f"Timed out running {' '.join(cmd)} after {timeout:g}s. Pants may still be bootstrapping"
+            " or waiting on another invocation in this build root; do not start it again. Wait for"
+            " the other run, raise --timeout, or use --files-only."
+        )
     if completed.returncode != 0:
-        output = completed.stderr or completed.stdout
-        details = output.strip().splitlines()
+        details = (completed.stderr or completed.stdout).strip().splitlines()
         suffix = f": {details[-1]}" if details else ""
         message = f"{' '.join(cmd)} exited {completed.returncode}{suffix}"
-        if READ_ONLY_MARKER in output:
+        if READ_ONLY_MARKER in completed.stderr + completed.stdout:
             message += (
                 ". Pants needs write access to its launcher cache, named caches, local store,"
                 " and .pants.d; in a read-only sandbox use --files-only and leave Pants"
@@ -236,7 +239,16 @@ def probe(cwd: Path, timeout: float, files_only: bool) -> tuple[dict[str, Any], 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Tracked-file-safe Pants repository probe.")
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="Directory to probe from.")
-    parser.add_argument("--timeout", type=float, default=20.0, help="Timeout for each Pants command in seconds.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=90.0,
+        help=(
+            "Timeout for each Pants command in seconds. The default exceeds the 60 s a Pants"
+            " client waits for another invocation, so the probe does not kill a client that"
+            " is only queued."
+        ),
+    )
     parser.add_argument(
         "--files-only",
         action="store_true",

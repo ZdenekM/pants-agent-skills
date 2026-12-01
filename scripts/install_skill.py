@@ -21,6 +21,19 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SKILL_DIR = REPO_ROOT / "skills" / "pants"
 IGNORED_PATTERNS = ("__pycache__", "*.pyc", ".pytest_cache")
 RUNTIMES = ("generic", "codex", "claude")
+CHECK_STALE = 1
+CHECK_ERROR = 2
+
+
+def backup_path_for(target: Path, timestamp: str) -> Path:
+    """Where --backup moves an existing install.
+
+    Outside the skills root on purpose: a runtime loads every directory with a
+    SKILL.md under its root, so a backup next to the install is a second,
+    stale copy of the same skill that the agent may pick instead.
+    """
+    root = target.parent
+    return root.with_name(f"{root.name}-backups") / f"{target.name}.backup.{timestamp}"
 
 
 def target_root_for_runtime(runtime: str) -> Path:
@@ -46,10 +59,11 @@ def copy_skill(source: Path, target: Path, dry_run: bool, force: bool, backup: b
     if target.exists():
         if backup:
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            backup_path = target.with_name(f"{target.name}.backup.{timestamp}")
+            backup_path = backup_path_for(target, timestamp)
             print(f"Backup existing skill: {target} -> {backup_path}")
             if not dry_run:
-                target.rename(backup_path)
+                backup_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(target), str(backup_path))
         elif force:
             print(f"Replace existing skill: {target}")
             if not dry_run:
@@ -83,7 +97,14 @@ def _bundle_files(root: Path) -> set[str]:
     file); what the agent reads is the content behind them.
     """
     files: set[str] = set()
+    visited: set[str] = set()
     for current, dirs, names in os.walk(root, followlinks=True):
+        # A directory symlink loop would otherwise be walked without end.
+        real = os.path.realpath(current)
+        if real in visited:
+            dirs[:] = []
+            continue
+        visited.add(real)
         dirs[:] = [name for name in dirs if not _ignored(name)]
         for name in names:
             if not _ignored(name):
@@ -93,14 +114,24 @@ def _bundle_files(root: Path) -> set[str]:
 
 def compare_skill(source: Path, target: Path) -> list[str]:
     """Differences between the source bundle and an installed copy."""
+    problems = [
+        f"duplicate copy the runtime also loads: {sibling}"
+        for sibling in sorted(target.parent.glob(f"{target.name}.backup.*"))
+        if (sibling / "SKILL.md").exists()
+    ]
     if not target.is_dir():
-        return [f"not installed: {target}"]
+        return [f"not installed: {target}", *problems]
     source_files = _bundle_files(source)
     target_files = _bundle_files(target)
-    problems = [f"missing: {name}" for name in sorted(source_files - target_files)]
+    problems += [f"missing: {name}" for name in sorted(source_files - target_files)]
     problems += [f"extra: {name}" for name in sorted(target_files - source_files)]
     for name in sorted(source_files & target_files):
-        if not filecmp.cmp(source / name, target / name, shallow=False):
+        try:
+            same = filecmp.cmp(source / name, target / name, shallow=False)
+        except OSError as exc:
+            problems.append(f"unreadable: {name} ({exc.strerror or exc})")
+            continue
+        if not same:
             problems.append(f"differs: {name}")
     return problems
 
@@ -122,7 +153,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Compare the installed skill with the source and exit 1 if they differ. Changes nothing.",
+        help="Compare the installed skill with the source: exit 0 when equal, 1 when stale, 2 on error. Changes nothing.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print actions without copying files.")
     parser.add_argument("--force", action="store_true", help="Replace an existing installed skill.")
@@ -141,11 +172,18 @@ def main(argv: list[str] | None = None) -> int:
     source = args.skill_dir.expanduser().resolve()
     target = target_root.expanduser() / source.name
     if args.check:
-        problems = compare_skill(source, target)
+        if not source.is_dir():
+            print(f"Skill source does not exist: {source}", file=sys.stderr)
+            return CHECK_ERROR
+        try:
+            problems = compare_skill(source, target)
+        except OSError as exc:
+            print(f"Could not compare {source} with {target}: {exc}", file=sys.stderr)
+            return CHECK_ERROR
         for problem in problems:
             print(problem)
         print(f"{'Stale' if problems else 'Up to date'}: {target} (source {source})")
-        return 1 if problems else 0
+        return CHECK_STALE if problems else 0
     copy_skill(source, target, args.dry_run, args.force, args.backup)
     return 0
 

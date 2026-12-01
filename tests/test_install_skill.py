@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,7 +90,9 @@ class InstallSkillTest(unittest.TestCase):
 
             self.run_installer(["--target-root", str(target_root), "--backup"])
 
-            backups = sorted(target_root.glob("pants.backup.*"))
+            # Never inside the skills root, where the runtime would load it as a second copy.
+            self.assertEqual(sorted(target_root.glob("pants.backup.*")), [])
+            backups = sorted((target_root.parent / "skills-backups").glob("pants.backup.*"))
             self.assertEqual(len(backups), 1)
             self.assertTrue((backups[0] / "local-only.txt").is_file())
             self.assertTrue((installed / "SKILL.md").is_file())
@@ -154,14 +157,44 @@ class InstallSkillTest(unittest.TestCase):
             source = REPO_ROOT / "skills" / "pants"
             installed = Path(tmp) / "skills" / "pants"
             for path in source.rglob("*"):
-                if path.is_file() and "__pycache__" not in path.parts:
+                if path.is_file() and "__pycache__" not in path.parts and path.parent.name != "references":
                     link = installed / path.relative_to(source)
                     link.parent.mkdir(parents=True, exist_ok=True)
                     link.symlink_to(path)
+            # A linked directory as well as linked files; and a loop that must not hang the walk.
+            (installed / "references").symlink_to(source / "references", target_is_directory=True)
+            (installed / "scripts" / "loop").symlink_to(installed / "scripts", target_is_directory=True)
 
             completed = self.run_installer(["--target-root", str(installed.parent), "--check"])
 
             self.assertIn("Up to date", completed.stdout)
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_check_reports_dangling_links_and_backup_copies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_root = Path(tmp) / "skills"
+            self.run_installer(["--target-root", str(target_root)])
+            installed = target_root / "pants"
+            (installed / "SKILL.md").unlink()
+            (installed / "SKILL.md").symlink_to(Path(tmp) / "gone.md")
+            shutil.copytree(installed / "references", target_root / "pants.backup.20260101T000000Z")
+            (target_root / "pants.backup.20260101T000000Z" / "SKILL.md").write_text("old", encoding="utf-8")
+
+            completed = self.run_installer(["--target-root", str(target_root), "--check"], check=False)
+
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertIn("unreadable: SKILL.md", completed.stdout)
+            self.assertIn("duplicate copy the runtime also loads", completed.stdout)
+
+    def test_check_with_missing_source_is_an_error_not_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            completed = self.run_installer(
+                ["--skill-dir", str(Path(tmp) / "nosuch"), "--target-root", str(Path(tmp) / "skills"), "--check"],
+                check=False,
+            )
+
+            self.assertEqual(completed.returncode, 2)
+            self.assertIn("Skill source does not exist", completed.stderr)
 
     def test_check_reports_a_missing_install(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -53,11 +53,13 @@ A `claude` profile targets `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills` the
 same way.
 
 Existing installations are not overwritten unless `--force` or `--backup` is
-provided.
+provided. `--backup` moves the old copy to `<skills root>-backups/`, outside the
+directory the runtime scans, so the agent never loads two copies of the skill.
 
 Installed copies go stale silently, and an agent reads whatever copy its runtime
 has. `--check` compares an installed copy with the source, file by file and
-through symlinks, changes nothing, and exits 1 with the differing paths:
+through symlinks, also flags `<name>.backup.*` copies left inside the skills
+root, changes nothing, and exits 1 with the differing paths (2 on an error):
 
 ```bash
 python scripts/install_skill.py --runtime codex --check
@@ -88,7 +90,8 @@ sizes by default. It only deletes cache directories when `--apply` and explicit
 per-cache `--limit NAME=MB` controls are provided. For each pex root it also
 reports leaked resolve staging and the populated layout shards; with
 `--pex3 COMMAND` it says whether that `pex3 cache prune` can see all of them
-(`prune_safe`), running the given `pex3` only against an empty temporary root.
+(`prune_safe`). Its `cache info` is pointed at an empty temporary root; the
+command you pass may itself download pex, for example through `uvx`.
 
 ## Development Notes
 

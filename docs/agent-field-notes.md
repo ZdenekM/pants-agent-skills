@@ -36,9 +36,10 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
     the repository; nothing reported it.
   - 2,641 Pants commands were piped into `tail`, `head`, or `grep`; 158 of them
     kept the Pants exit status (`pipefail` or `PIPESTATUS`).
-  - 2,319 were wrapped in `timeout N`, and 10 hit the agent's own command time
-    limit. Interrupted runs leave pex `resolver_download.*` staging behind; on
-    this machine that had once reached 25 GB.
+  - 2,319 were wrapped in `timeout N`; 2 results show such a wrapper firing
+    (exit 124), and 10 hit the agent's own command time limit. That killed
+    runs leak pex `resolver_download.*` staging is known from an earlier disk
+    incident on this machine (25 GB), not measured in these transcripts.
   - 7 read-only Codex review sessions failed at Pants startup with
     `Read-only file system` in the launcher cache.
   - `PANTS_CONCURRENT=True` appeared about 160 times, mostly to get past the
@@ -55,7 +56,10 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
   short SKILL.md section; pex layout check (`--pex3`) and leaked-staging report
   in the cache helper; read-only hint in the probe; `install_skill.py --check`
   and a `claude` runtime profile.
-- Status: promoted to the files named above.
+- Status: promoted to the files named above. Open: the 3-in-522 load rate is a
+  trigger problem the content cannot fix. Candidates are a description that
+  triggers on running Pants rather than on repo traits, and a runtime hook that
+  flags `pants ... | tail` without `pipefail` and short `timeout` wrappers.
 
 ### 2026-06-02 - Run Dependency Import Checks Inside The Pants Resolve
 
