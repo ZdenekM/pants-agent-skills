@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import date
 import py_compile
 import re
 from pathlib import Path
@@ -173,19 +174,33 @@ SEMVER = re.compile(
     r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
     r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?"
 )
-RELEASE_HEADING = re.compile(r"## \[(?P<version>[^\]]+)\] - \d{4}-\d{2}-\d{2}")
+RELEASE_HEADING = re.compile(r"## \[(?P<version>[^\]]+)\] - (?P<date>\d{4}-\d{2}-\d{2})")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def changelog_headings(text: str) -> list[str]:
     """`## ` headings outside fenced code blocks."""
     headings: list[str] = []
-    fenced = False
+    fence = ""  # the opening fence while inside a code block; closed only by the same character, at least as long
     for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and line.startswith("## "):
+        match = FENCE.match(line)
+        if match:
+            marker = match.group(1)
+            if not fence:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence) and not line.strip()[len(marker):]:
+                fence = ""
+        elif not fence and line.startswith("## "):
             headings.append(line.rstrip())
     return headings
+
+
+def _is_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def validate_version() -> None:
@@ -198,13 +213,15 @@ def validate_version() -> None:
     if not SEMVER.fullmatch(version):
         fail(f"skills/pants/VERSION must be a SemVer version (MAJOR.MINOR.PATCH[-pre][+build]), got {version!r}.")
     released: list[str] = []
+    unreleased = 0
     for heading in changelog_headings(changelog_file.read_text(encoding="utf-8")):
         if heading == "## [Unreleased]":
-            if released:
-                fail("CHANGELOG.md: [Unreleased] must come before every release heading.")
+            unreleased += 1
+            if released or unreleased > 1:
+                fail("CHANGELOG.md: one [Unreleased] section, before every release heading.")
             continue
         match = RELEASE_HEADING.fullmatch(heading)
-        if not match or not SEMVER.fullmatch(match["version"]):
+        if not match or not SEMVER.fullmatch(match["version"]) or not _is_date(match["date"]):
             fail(f"CHANGELOG.md: {heading!r} is neither '## [Unreleased]' nor '## [<version>] - <YYYY-MM-DD>'.")
         released.append(match["version"])
     if len(released) != len(set(released)):

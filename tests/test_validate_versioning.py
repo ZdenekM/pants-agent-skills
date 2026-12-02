@@ -65,8 +65,23 @@ class VersioningValidationTest(unittest.TestCase):
         self.assertFails(self.validate("0.2.0", changelog("0.1.0", extra=example)), "newest release heading")
 
     def test_malformed_or_duplicate_headings_fail(self) -> None:
-        self.assertFails(self.validate("0.1.0", HEADER + "## 0.1.0\n"), "neither")
+        for heading in ("## 0.1.0", "## [0.1.0]", "## [0.1.0] - 2026-99-99", "## [v1] - 2026-12-01"):
+            with self.subTest(heading):
+                self.assertFails(self.validate("0.1.0", changelog("0.1.0") + heading + "\n"), "neither")
         self.assertFails(self.validate("0.1.0", changelog("0.1.0", "0.1.0")), "twice")
+
+    def test_unreleased_must_be_single_and_on_top(self) -> None:
+        self.assertFails(self.validate("0.1.0", changelog("0.1.0") + "## [Unreleased]\n"), "[Unreleased]")
+        self.assertFails(self.validate("0.1.0", HEADER + changelog("0.1.0")), "[Unreleased]")
+
+    def test_missing_version_or_changelog_is_reported(self) -> None:
+        for name in ("skills/pants/VERSION", "CHANGELOG.md"):
+            with self.subTest(name):
+                self.assertFails(self.validate(mutate=lambda copy, name=name: (copy / name).unlink()), "Missing")
+
+    def test_nested_fence_example_does_not_count(self) -> None:
+        example = "````markdown\n```\ncode\n```\n## [9.9.9] - 2026-01-01\n````\n\n"
+        self.assertFails(self.validate("9.9.9", changelog("0.1.0", extra=example)), "newest release heading")
 
     def test_bundle_license_must_be_a_regular_byte_copy(self) -> None:
         def edited(copy: Path) -> None:
