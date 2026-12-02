@@ -118,3 +118,8 @@ lessons before moving them into the installable skill bundle.
 When validating an installed copy under a hidden directory such as
 `.agents/skills/pants`, run targeted checks against the installed helper scripts
 if the target repository's normal scanners skip dot-directories.
+
+## License
+
+Apache License 2.0; see `LICENSE`. A redistributed copy of the `skills/pants/`
+bundle should carry the license with it.
