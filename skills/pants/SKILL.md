@@ -1,6 +1,6 @@
 ---
 name: pants
-description: Run and debug Pants/Pantsbuild in repos with pants.toml and BUILD files. Use before running any `pants` command or Pants goals (test, lint, check, fmt, run, package), when reading their output or exit status, and for failures in lockfiles, dependency inference, source roots, hermetic sandboxes, pantsd locks, caches, Docker, shell, protobuf/codegen, plugins/macros, or parallel workspace sessions across build roots.
+description: Run, debug, and edit Pants/Pantsbuild. Use before any `pants` command or Pants goals (test, lint, check, fmt, run, package), when reading their output or exit status, when editing BUILD files, pants.toml, resolves, or lockfiles, and for dependency inference, source roots, hermetic sandboxes, pantsd locks, caches, Docker, shell, protobuf/codegen, plugins/macros, or parallel workspace sessions across build roots.
 ---
 
 # Pants / Pantsbuild Workflow

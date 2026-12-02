@@ -27,7 +27,8 @@ CONFIG_CANDIDATES = ("pants.toml", "pants.ci.toml", ".pants.rc", ".pants.bootstr
 
 # errno 30 (EROFS) as Python and the shell spell it.
 # How a sandbox without write access shows up at Pants startup: a read-only
-# launcher cache, or no writable temporary directory at all (Codex with /tmp excluded).
+# launcher cache, or no writable temporary directory (Python also tries the
+# working directory, so the repository is read-only too).
 SANDBOX_MARKERS = ("Read-only file system", "No usable temporary directory")
 
 
@@ -144,7 +145,7 @@ def run_pants(
     """Return (stdout, warning, retry_is_pointless).
 
     The flag is set when a further Pants command in this environment would
-    fail the same way (read-only caches) or kill another queued client
+    fail the same way (no writable temporary directory or caches) or kill another queued client
     (timeout), so the caller stops instead of trying the next command.
     """
     cmd = [str(buildroot / runner[2:])] if runner.startswith("./") else [runner]

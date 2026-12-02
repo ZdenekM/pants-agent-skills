@@ -28,19 +28,22 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
 ### 2026-12-02 - The Same Mining On A Second Machine
 
 - Context: a development server running Pants 2.32 and 2.33 repositories, one
-  month of transcripts: 674 Claude Code and 627 Codex files, 1,624 Pants
-  commands in 111 sessions (84 Claude, 27 Codex), scanned with the same
-  deterministic regexes.
+  month of transcripts: 674 Claude Code and 627 Codex files, scanned with the
+  same deterministic regexes. 1,624 shell calls match the Pants command regex
+  (some only mention `pants` in a heredoc or grep pattern); 1,009 of them, in
+  94 sessions, run `pants` at a command position.
 - Observed:
-  - The skill was loaded in none of the 111 sessions. The Claude copy was
-    installed; the Codex copy was missing.
-  - 84 commands in 36 sessions printed a failed Pants test while the shell
-    call reported success, because the output went through `tail`, `head`, or
-    `grep`.
+  - The skill was loaded in none of those 94 sessions. The Claude copy was
+    installed; the Codex copy was missing, so no Codex session could load it.
+  - 46 calls in 17 sessions piped Pants straight into `tail`, `head`, or
+    `grep` without recording its exit code, printed a Pants failure marker
+    (`✕`; 33 of them `pants test`), and reported success to the agent.
   - 18 of the 27 Codex sessions that ran Pants failed at startup with
-    `FileNotFoundError: No usable temporary directory found`, a sandbox that
-    excludes `/tmp`, not a read-only cache. The probe and the reference knew
-    only `Read-only file system`.
+    `FileNotFoundError: No usable temporary directory found`. Python raises it
+    only when neither the temporary directories nor the working directory (the
+    worktree) is writable: a read-only sandbox that fails one step before the
+    launcher cache. The probe and the reference knew only
+    `Read-only file system`.
   - No pantsd lock waits: the machine serializes heavy runs outside Pants.
 - Risk: the guidance that would have caught the green-on-red results never
   reached the agents, and sandboxed agents could not recognise the second
@@ -49,7 +52,9 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
   reading its output instead of on repository traits; the temporary-directory
   symptom in the probe, SKILL.md, and `running-pants-from-agents.md`.
 - Status: promoted to the files named above. Whether the new description
-  raises the load rate is measured by the next mining run, not here.
+  raises the load rate is measured by the next mining run, not here. Out of
+  skill scope: installing the Codex copy on that machine; until then the next
+  run measures only the Claude side there.
 
 ### 2026-12-01 - How Agents Run Pants, Mined From Session Transcripts
 
