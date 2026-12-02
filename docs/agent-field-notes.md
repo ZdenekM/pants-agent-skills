@@ -25,6 +25,32 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
 
 ## Entries
 
+### 2026-12-02 - The Same Mining On A Second Machine
+
+- Context: a development server running Pants 2.32 and 2.33 repositories, one
+  month of transcripts: 674 Claude Code and 627 Codex files, 1,624 Pants
+  commands in 111 sessions (84 Claude, 27 Codex), scanned with the same
+  deterministic regexes.
+- Observed:
+  - The skill was loaded in none of the 111 sessions. The Claude copy was
+    installed; the Codex copy was missing.
+  - 84 commands in 36 sessions printed a failed Pants test while the shell
+    call reported success, because the output went through `tail`, `head`, or
+    `grep`.
+  - 18 of the 27 Codex sessions that ran Pants failed at startup with
+    `FileNotFoundError: No usable temporary directory found`, a sandbox that
+    excludes `/tmp`, not a read-only cache. The probe and the reference knew
+    only `Read-only file system`.
+  - No pantsd lock waits: the machine serializes heavy runs outside Pants.
+- Risk: the guidance that would have caught the green-on-red results never
+  reached the agents, and sandboxed agents could not recognise the second
+  startup failure.
+- Candidate skill change: a description that triggers on running Pants and
+  reading its output instead of on repository traits; the temporary-directory
+  symptom in the probe, SKILL.md, and `running-pants-from-agents.md`.
+- Status: promoted to the files named above. Whether the new description
+  raises the load rate is measured by the next mining run, not here.
+
 ### 2026-12-01 - How Agents Run Pants, Mined From Session Transcripts
 
 - Context: one workstation, several Pants 2.28-2.32 repositories, about five
@@ -56,10 +82,10 @@ single repo, keep it in that repo's `AGENTS.md`, plans, or local memory instead.
   short SKILL.md section; pex layout check (`--pex3`) and leaked-staging report
   in the cache helper; read-only hint in the probe; `install_skill.py --check`
   and a `claude` runtime profile.
-- Status: promoted to the files named above. Open: the 3-in-522 load rate is a
-  trigger problem the content cannot fix. Candidates are a description that
-  triggers on running Pants rather than on repo traits, and a runtime hook that
-  flags `pants ... | tail` without `pipefail` and short `timeout` wrappers.
+- Status: promoted to the files named above. The 3-in-522 load rate is a
+  trigger problem the content cannot fix; the description was rewritten on
+  2026-12-02 (entry above). Still open: a runtime hook that flags
+  `pants ... | tail` and short `timeout` wrappers.
 
 ### 2026-06-02 - Run Dependency Import Checks Inside The Pants Resolve
 

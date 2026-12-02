@@ -1,6 +1,6 @@
 ---
 name: pants
-description: Work efficiently in repositories using Pants/Pantsbuild. Use when a repo has pants.toml, BUILD files, Pants lockfiles, Python resolves, source roots, dependency inference, hermetic sandboxes, Pants goals, Docker or shell backends, protobuf/codegen, local plugins/macros, or parallel workspace sessions that may point at different Pants build roots.
+description: Run and debug Pants/Pantsbuild in repos with pants.toml and BUILD files. Use before running any `pants` command or Pants goals (test, lint, check, fmt, run, package), when reading their output or exit status, and for failures in lockfiles, dependency inference, source roots, hermetic sandboxes, pantsd locks, caches, Docker, shell, protobuf/codegen, plugins/macros, or parallel workspace sessions across build roots.
 ---
 
 # Pants / Pantsbuild Workflow
@@ -45,7 +45,7 @@ Use the script path from the loaded or installed skill bundle, not from the targ
 - Take the verdict from the exit code Pants returned, not from a pipeline: `pants test <spec> | tail` reports the exit status of `tail`. Write the output to a log, record `$?`, then read the log.
 - Run long goals detached with a log and wait for the process; do not kill them with a short `timeout`. A run killed mid-resolve leaves pex resolve staging behind.
 - `Another pants invocation is running` means an earlier command in this build root, possibly another session's, is still running. Wait for it (`--pantsd-timeout-when-multiple-invocations=-1` queues instead of giving up after 60 s) or reuse it. The message's own advice, `PANTS_CONCURRENT=True`, is meant for interactive users: it skips pantsd for a deliberate overlap and does not make parallel runs cheap.
-- Pants needs writable caches and `.pants.d`; in a read-only sandbox use the probe's `--files-only` and do not run Pants.
+- Pants needs a writable temporary directory, caches, and `.pants.d`; in a sandbox without them (`Read-only file system`, `No usable temporary directory`) use the probe's `--files-only` and do not run Pants.
 
 ## BUILD, Backend, And Packaging Rules
 

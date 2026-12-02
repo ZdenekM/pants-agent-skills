@@ -1,4 +1,4 @@
 interface:
   display_name: "Pants"
-  short_description: "Work effectively in Pants repos"
+  short_description: "Run and debug Pants commands"
   default_prompt: "Use $pants to orient in this Pants repository and choose focused verification commands."

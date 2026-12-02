@@ -74,11 +74,14 @@ memory.
 ## Read-Only Sandboxes
 
 Pants cannot start in a sandbox that makes the home directory or the
-repository read-only. It writes to the launcher cache (`~/.cache/nce` on
+repository read-only, or that leaves no writable temporary directory. It
+writes to a temporary directory, to the launcher cache (`~/.cache/nce` on
 Linux), to the named caches and local store, and to `.pants.d` in the build
-root. With those paths read-only it fails at startup, for example with
-`OSError: [Errno 30] Read-only file system` on a file in the launcher cache. In such a sandbox, for example a
-read-only review run, do not retry Pants: run the repo probe with
+root. Without them it fails at startup, typically with `OSError: [Errno 30]
+Read-only file system` on a file in the launcher cache, or with
+`FileNotFoundError: ... No usable temporary directory found in ['/tmp', ...]`
+from a traceback through `pants_loader.py` (a Codex sandbox that excludes
+`/tmp`). In such a sandbox, for example a read-only review run, do not retry Pants: run the repo probe with
 `--files-only`, read `BUILD` files and `pants.toml` directly, and leave Pants
 verification to a session that can write.
 

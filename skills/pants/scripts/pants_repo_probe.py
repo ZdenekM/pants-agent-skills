@@ -26,7 +26,9 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback path.
 CONFIG_CANDIDATES = ("pants.toml", "pants.ci.toml", ".pants.rc", ".pants.bootstrap")
 
 # errno 30 (EROFS) as Python and the shell spell it.
-READ_ONLY_MARKER = "Read-only file system"
+# How a sandbox without write access shows up at Pants startup: a read-only
+# launcher cache, or no writable temporary directory at all (Codex with /tmp excluded).
+SANDBOX_MARKERS = ("Read-only file system", "No usable temporary directory")
 
 
 def find_buildroot(start: Path) -> Path | None:
@@ -169,14 +171,15 @@ def run_pants(
         details = (completed.stderr or completed.stdout).strip().splitlines()
         suffix = f": {details[-1]}" if details else ""
         message = f"{' '.join(cmd)} exited {completed.returncode}{suffix}"
-        read_only = READ_ONLY_MARKER in completed.stderr + completed.stdout
-        if read_only:
+        output = completed.stderr + completed.stdout
+        sandboxed = any(marker in output for marker in SANDBOX_MARKERS)
+        if sandboxed:
             message += (
-                ". Pants needs write access to its launcher cache, named caches, local store,"
-                " and .pants.d; in a read-only sandbox use --files-only and leave Pants"
-                " commands to a session that can write."
+                ". Pants needs write access to a temporary directory, its launcher cache, named"
+                " caches, local store, and .pants.d; in a sandbox without it use --files-only"
+                " and leave Pants commands to a session that can write."
             )
-        return None, message, read_only
+        return None, message, sandboxed
     return completed.stdout.strip(), None, False
 
 

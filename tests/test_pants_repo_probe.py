@@ -110,34 +110,42 @@ class PantsRepoProbeTest(unittest.TestCase):
             self.assertEqual(payload["warnings"], [])
 
     @unittest.skipIf(os.name == "nt", "POSIX runner script")
-    def test_read_only_failure_points_at_files_only(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            buildroot = Path(tmp) / "repo"
-            shutil.copytree(FIXTURE, buildroot)
-            runner = buildroot / "pants"
-            calls = Path(tmp) / "calls.txt"
-            runner.write_text(
-                f"#!{sys.executable}\nimport sys\n"
-                f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-                "print(\"OSError: [Errno 30] Read-only file system: '/cache/nce/sandboxer'\", file=sys.stderr)\n"
-                "print('Traceback ends here', file=sys.stderr)\n"
-                "raise SystemExit(1)\n",
-                encoding="utf-8",
-            )
-            runner.chmod(runner.stat().st_mode | stat.S_IXUSR)
+    def test_sandbox_failure_points_at_files_only(self) -> None:
+        errors = {
+            "read-only cache": "OSError: [Errno 30] Read-only file system: '/cache/nce/sandboxer'",
+            "no temporary directory": (
+                "FileNotFoundError: [Errno 2] No usable temporary directory found in "
+                "['/tmp', '/var/tmp', '/usr/tmp', '/repo']"
+            ),
+        }
+        for name, error in errors.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                buildroot = Path(tmp) / "repo"
+                shutil.copytree(FIXTURE, buildroot)
+                runner = buildroot / "pants"
+                calls = Path(tmp) / "calls.txt"
+                runner.write_text(
+                    f"#!{sys.executable}\nimport sys\n"
+                    f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                    f"print({error!r}, file=sys.stderr)\n"
+                    "print('Traceback ends here', file=sys.stderr)\n"
+                    "raise SystemExit(1)\n",
+                    encoding="utf-8",
+                )
+                runner.chmod(runner.stat().st_mode | stat.S_IXUSR)
 
-            completed = subprocess.run(
-                [sys.executable, str(PROBE), "--cwd", str(buildroot)],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=True,
-            )
+                completed = subprocess.run(
+                    [sys.executable, str(PROBE), "--cwd", str(buildroot)],
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                )
 
-            warnings = json.loads(completed.stdout)["warnings"]
-            self.assertTrue(any("--files-only" in item for item in warnings), warnings)
-            # A second command would fail the same way: only --version runs.
-            self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["--version"])
+                warnings = json.loads(completed.stdout)["warnings"]
+                self.assertTrue(any("--files-only" in item for item in warnings), warnings)
+                # A second command would fail the same way: only --version runs.
+                self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["--version"])
 
     @unittest.skipIf(os.name == "nt", "POSIX runner script")
     def test_timeout_stops_further_pants_commands(self) -> None:
