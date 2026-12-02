@@ -6,8 +6,10 @@ body:
     attributes:
       value: |
         This tracker is public. Report only what the skill should change, in generic terms:
-        no private code, repository, product or customer names, file paths, or secrets.
-        Replace real output with a minimal synthetic example.
+        no private code, repository, product or customer names, file paths, configuration
+        values, or secrets. Replace real output with a minimal synthetic example. If the problem
+        cannot be described in public even that way, do not file it here; open a short issue
+        asking the maintainer for a private channel instead.
 
         Before filing, search open and closed issues for the same instruction or symptom, and add new
         evidence to an existing issue instead of opening a second one. A bug in Pants itself belongs at
@@ -16,8 +18,8 @@ body:
   - type: input
     id: guidance
     attributes:
-      label: Skill instruction or helper involved
-      description: "For example: SKILL.md \"Running Pants From An Agent\", references/pants-troubleshooting.md \"Pruning PEX Caches\", scripts/pants_cache_maintenance.py --pex3."
+      label: Skill instruction, helper, or missing topic
+      description: "For example: SKILL.md \"Running Pants From An Agent\", references/pants-troubleshooting.md \"Pruning PEX Caches\", scripts/pants_cache_maintenance.py --pex3; for a gap, the topic the skill should cover."
     validations:
       required: true
   - type: textarea
@@ -61,5 +63,5 @@ body:
     attributes:
       label: Privacy
       options:
-        - label: I reviewed every field; it holds no private code, names, paths, or secrets.
+        - label: I reviewed every field; it holds no private code, names, paths, configuration values, or secrets.
           required: true

@@ -70,4 +70,4 @@ Treat every editor window, terminal, agent session, or workspace as a separate P
 - Read `references/pants-troubleshooting.md` for import errors, sandbox failures, cache/pantsd diagnosis, cache cleanup (pex prune only with the helper's `--pex3` check), and parallelism issues.
 - Read `references/parallel-pants-workspaces.md` when multiple Pants repos, workspaces, windows, or agent sessions are active.
 - Read `references/sources.md` when you need current upstream documentation links.
-- Read `references/reporting-friction.md` when an instruction or helper of this skill misled you or failed as written, before offering the user a report.
+- Read `references/reporting-friction.md` when an instruction or helper of this skill misled you or failed as written, or a general Pants symptom that cost real time is not covered here, before offering the user a report.

@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = REPO_ROOT / "skills" / "pants"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REPO_TEXT_ROOTS = (
+    REPO_ROOT / ".github",
     REPO_ROOT / "AGENTS.md",
     REPO_ROOT / "README.md",
     REPO_ROOT / "docs",

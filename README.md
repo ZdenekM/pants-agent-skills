@@ -96,13 +96,14 @@ command you pass may itself download pex, for example through `uvx`.
 
 ## Reporting Friction
 
-If the skill or one of its helpers misled an agent, or a recipe in it failed,
-open an issue with the "Pants skill friction" form:
+If the skill or one of its helpers misled an agent, a recipe in it failed, or it
+missed a general Pants case, open an issue with the "Pants skill friction" form:
 https://github.com/ZdenekM/pants-agent-skills/issues/new/choose. The tracker is
 public: describe the problem in generic terms with a minimal synthetic example,
 without private code, names, paths, or secrets. The installed skill tells agents
 when to offer such a report and how to draft it
-(`skills/pants/references/reporting-friction.md`); the user submits it.
+(`skills/pants/references/reporting-friction.md`); the user normally submits
+it. The form tests in `tests/test_issue_form.py` need PyYAML and skip without it.
 
 ## Development Notes
 
