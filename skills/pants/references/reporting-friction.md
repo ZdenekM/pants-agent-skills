@@ -3,8 +3,8 @@
 The skill improves from reports of where it misled an agent or left it without
 guidance. This file says when to offer such a report and how to prepare it.
 The upstream repository is `ZdenekM/pants-agent-skills`; a redistributed copy
-must replace that name everywhere in this file (tracker, search, and form
-links, and both `--repo` arguments) with its own repository.
+must replace that name everywhere in this file (the search and form links and
+every `--repo` argument) with its own repository.
 
 ## When To Offer A Report
 
@@ -22,11 +22,12 @@ Do not offer it when:
   user;
 - the cause is one repository's configuration; that belongs in the
   repository's own agent instructions;
-- you cannot name the instruction or helper involved, or for a gap the topic
+- you cannot name the instruction or helper involved or, for a gap, the topic
   that should have covered it;
 - the problem cannot be described in public even with a synthetic example,
-  for example an unfixed flaw that exposes data. Tell the user it should reach
-  the maintainer privately instead, and do not search the tracker for it.
+  for example an unfixed flaw that exposes data. Do not search the tracker for
+  it; tell the user to open a short issue, without details, asking the
+  maintainer for a private channel.
 
 ## Preparing The Report
 
@@ -56,9 +57,10 @@ account.
 File the issue or post the comment yourself only when the user, in this
 conversation, asks you to after seeing the destination, title, and full body,
 and confirms that it holds no private code, names, paths, configuration
-values, or secrets. Write the reviewed title and body to files first and pass
-them as data, never typed inline into the command, and always name the
-repository; without `--repo`, `gh` uses the repository you are working in:
+values, or secrets. Write the reviewed title (starting with `[friction] `, as
+the form does) and body to files first and pass them as data, never typed
+inline into the command, and always name the repository; without `--repo`,
+`gh` uses the repository you are working in:
 
 ```bash
 gh issue create --repo ZdenekM/pants-agent-skills --title "$(cat <title file>)" --body-file <body file>

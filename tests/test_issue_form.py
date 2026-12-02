@@ -68,7 +68,8 @@ class IssueFormTest(unittest.TestCase):
 class ReportingReferenceTest(unittest.TestCase):
     def test_every_gh_issue_command_names_the_upstream_repository(self) -> None:
         text = REFERENCE.read_text(encoding="utf-8")
-        commands = re.findall(r"gh issue \w+(?:[^\n`]|\\\n)*", text)
+        # A backslash-newline continues the command; try it before the single-character branch.
+        commands = re.findall(r"gh issue \w+(?:\\\n|[^\n`])*", text)
         verbs = {command.split()[2] for command in commands}
         self.assertTrue({"create", "comment", "list"} <= verbs, verbs)
         for command in commands:
