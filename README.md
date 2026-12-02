@@ -15,10 +15,11 @@ The portable artifact is the `skills/pants/` directory:
 - `references/` contains longer Pants guidance loaded only when needed.
 - `scripts/` contains deterministic helpers such as the tracked-file-safe repo probe.
 - `agents/openai.yaml` is an optional OpenAI/Codex adapter. Other agents can ignore it.
+- `VERSION` and `LICENSE.txt` identify the release and carry the license with every copy.
 
 For an agent that does not implement this exact skill format, use
-`skills/pants/SKILL.md` as the entrypoint instructions and keep the bundled
-`references/` and `scripts/` next to it.
+`skills/pants/SKILL.md` as the entrypoint instructions and copy the whole
+`skills/pants/` directory with it.
 
 See `docs/agent-runtime-compatibility.md` for the runtime-neutral contract.
 OpenAI/Codex adapter maintenance links live in `docs/openai-adapter-sources.md`,

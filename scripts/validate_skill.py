@@ -15,6 +15,7 @@ SKILL_DIR = REPO_ROOT / "skills" / "pants"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REPO_TEXT_ROOTS = (
     REPO_ROOT / ".github",
+    REPO_ROOT / "CHANGELOG.md",
     REPO_ROOT / "AGENTS.md",
     REPO_ROOT / "README.md",
     REPO_ROOT / "docs",
@@ -166,21 +167,63 @@ def validate_repo_scripts() -> None:
         fail("Installer must support runtime profiles and explicit target roots.")
 
 
+# SemVer 2.0.0, https://semver.org/#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string
+SEMVER = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?"
+)
+RELEASE_HEADING = re.compile(r"## \[(?P<version>[^\]]+)\] - \d{4}-\d{2}-\d{2}")
+
+
+def changelog_headings(text: str) -> list[str]:
+    """`## ` headings outside fenced code blocks."""
+    headings: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and line.startswith("## "):
+            headings.append(line.rstrip())
+    return headings
+
+
 def validate_version() -> None:
-    version = (SKILL_DIR / "VERSION").read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
-        fail(f"skills/pants/VERSION must be MAJOR.MINOR.PATCH, got {version!r}.")
-    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    headings = re.findall(r"^## \[([^\]]+)\]", changelog, flags=re.MULTILINE)
-    released = [heading for heading in headings if heading != "Unreleased"]
+    version_file = SKILL_DIR / "VERSION"
+    changelog_file = REPO_ROOT / "CHANGELOG.md"
+    for path in (version_file, changelog_file):
+        if not path.is_file():
+            fail(f"Missing {path.relative_to(REPO_ROOT)}.")
+    version = version_file.read_text(encoding="utf-8").strip()
+    if not SEMVER.fullmatch(version):
+        fail(f"skills/pants/VERSION must be a SemVer version (MAJOR.MINOR.PATCH[-pre][+build]), got {version!r}.")
+    released: list[str] = []
+    for heading in changelog_headings(changelog_file.read_text(encoding="utf-8")):
+        if heading == "## [Unreleased]":
+            if released:
+                fail("CHANGELOG.md: [Unreleased] must come before every release heading.")
+            continue
+        match = RELEASE_HEADING.fullmatch(heading)
+        if not match or not SEMVER.fullmatch(match["version"]):
+            fail(f"CHANGELOG.md: {heading!r} is neither '## [Unreleased]' nor '## [<version>] - <YYYY-MM-DD>'.")
+        released.append(match["version"])
+    if len(released) != len(set(released)):
+        fail("CHANGELOG.md lists a release twice.")
     if not released or released[0] != version:
         fail(f"CHANGELOG.md's newest release heading must be [{version}] (VERSION), found {released[:1]}.")
 
 
 def validate_bundle_license() -> None:
     bundle = SKILL_DIR / "LICENSE.txt"
-    if not bundle.is_file() or bundle.read_bytes() != (REPO_ROOT / "LICENSE").read_bytes():
-        fail("skills/pants/LICENSE.txt must be a byte copy of LICENSE: the bundle is redistributed on its own.")
+    if (
+        bundle.is_symlink()
+        or not bundle.is_file()
+        or bundle.read_bytes() != (REPO_ROOT / "LICENSE").read_bytes()
+    ):
+        fail(
+            "skills/pants/LICENSE.txt must be a regular file and a byte copy of LICENSE: the bundle is "
+            "redistributed on its own."
+        )
 
 
 def validate_references() -> None:

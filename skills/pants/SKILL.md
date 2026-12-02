@@ -17,7 +17,7 @@ Use this skill for the Pants build system. Always rediscover the active build ro
 
 ## Probe The Repo
 
-Orient with the bundled probe, from the skill bundle rather than the target repo: `python <skill-dir>/scripts/pants_repo_probe.py --pretty`. It prints JSON and does not edit tracked files, but its `pants --version` and `pants roots` calls create local cache or daemon state. If another Pants command is active or the repo serializes Pants work, wait for it or reuse it; use `--files-only` when Pants must not run.
+Orient with the bundled probe, from the skill bundle rather than the target repo: `python <skill-dir>/scripts/pants_repo_probe.py --pretty`. It prints JSON and does not edit tracked files, but its `pants --version` and `pants roots` calls create local cache or daemon state. If another Pants command is active (in a repo that serializes Pants work, any command), wait for it, reuse it, or start with `--files-only`; use `--files-only` whenever Pants must not run.
 
 ## Core Commands
 
@@ -32,7 +32,7 @@ Introspection: `pants help <goal>`, `roots`, `list`, `dependencies`/`dependents 
 
 ## BUILD, Backend, And Packaging Rules
 
-Prefer target generators and backend-native targets over manual per-file targets, and avoid overlapping `sources` globs. Add explicit dependencies only for what inference cannot see (resources, files, Docker context, shell scripts, codegen, runtime data, plugins); use `!address` only to suppress a known false inferred dependency. When Pants owns a workflow, an ambient virtualenv, ad hoc Docker run, or checked-in generated code is not the source of truth. Regenerate the narrowest affected lockfile. Details: `references/pants-python.md`, `references/pants-docker-shell.md`.
+Prefer target generators and backend-native targets over manual per-file targets, and avoid overlapping `sources` globs. Add explicit dependencies only for what inference cannot see (resources, files, Docker context, shell scripts, codegen, runtime data, plugins); use `!address` only to suppress a known false inferred dependency. When Pants owns a workflow, an ambient virtualenv, ad hoc Docker run, or checked-in generated code is not the source of truth. Regenerate the narrowest affected lockfile. Details: `references/pants-python.md`, `references/pants-docker-shell.md`, `references/pants-core-workflow.md` (configuration and backends).
 
 ## Debugging And Caches
 

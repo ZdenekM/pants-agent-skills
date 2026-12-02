@@ -10,6 +10,8 @@ Required by all runtimes:
 - `SKILL.md`: trigger metadata plus concise workflow instructions.
 - `references/`: optional one-hop reference documents.
 - `scripts/`: deterministic helper scripts that can run from any checkout.
+- `VERSION`: the bundle's release version, read when reporting friction.
+- `LICENSE.txt`: the Apache-2.0 license, which travels with every copy.
 
 Agent-specific metadata is optional:
 
@@ -43,7 +45,8 @@ content:
 For agents without automatic skill discovery:
 
 1. Point the agent at `skills/pants/SKILL.md`.
-2. Keep `references/` and `scripts/` in the same directory.
+2. Copy the whole `skills/pants/` directory, so `references/`, `scripts/`,
+   `VERSION`, and `LICENSE.txt` stay next to `SKILL.md`.
 3. Tell the agent to run `scripts/pants_repo_probe.py --pretty` from the skill
    bundle when orienting in a Pants repository.
 
