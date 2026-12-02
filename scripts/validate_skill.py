@@ -172,6 +172,7 @@ def validate_references() -> None:
         "pants-python.md",
         "pants-troubleshooting.md",
         "parallel-pants-workspaces.md",
+        "reporting-friction.md",
         "running-pants-from-agents.md",
         "sources.md",
     }

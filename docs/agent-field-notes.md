@@ -4,7 +4,9 @@ Local knowledge base for reusable lessons from applying `pants-agent-skills` in
 real repositories.
 
 This file is development input for the skill. It is not installed with the
-portable `skills/pants/` bundle. Keep entries general enough to improve the
+portable `skills/pants/` bundle; users of the installed skill report friction
+through the repository's issue form instead, and accepted issues are promoted
+here or straight into the bundle. Keep entries general enough to improve the
 skill without leaking private repository names, paths, credentials, or
 project-specific policy.
 

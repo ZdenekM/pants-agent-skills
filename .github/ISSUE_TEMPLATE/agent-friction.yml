@@ -1,0 +1,65 @@
+name: Pants skill friction
+description: The pants skill or one of its helpers misled an agent, missed a case, or a recipe in it failed.
+title: "[friction] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is public. Report only what the skill should change, in generic terms:
+        no private code, repository, product or customer names, file paths, or secrets.
+        Replace real output with a minimal synthetic example.
+
+        Before filing, search open and closed issues for the same instruction or symptom, and add new
+        evidence to an existing issue instead of opening a second one. A bug in Pants itself belongs at
+        https://github.com/pantsbuild/pants/issues; a problem specific to one repository belongs in that
+        repository's own agent instructions.
+  - type: input
+    id: guidance
+    attributes:
+      label: Skill instruction or helper involved
+      description: "For example: SKILL.md \"Running Pants From An Agent\", references/pants-troubleshooting.md \"Pruning PEX Caches\", scripts/pants_cache_maintenance.py --pex3."
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What the agent did following the skill, and what went wrong or was missing.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What the skill should have said or done
+      description: Optional. Maintainers can work this out during triage.
+  - type: textarea
+    id: example
+    attributes:
+      label: Minimal synthetic example
+      description: Optional. Commands and output reduced to what shows the problem, with names and paths replaced.
+      render: shell
+  - type: input
+    id: pants-version
+    attributes:
+      label: Pants version
+      placeholder: "2.32.1"
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Agent runtime
+      options:
+        - Claude Code
+        - Codex
+        - Other
+  - type: input
+    id: skill-version
+    attributes:
+      label: Skill version
+      description: Optional. A commit of this repository, or the date the skill was installed.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I reviewed every field; it holds no private code, names, paths, or secrets.
+          required: true

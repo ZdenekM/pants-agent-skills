@@ -94,6 +94,16 @@ and owns its stores alone, not through a symlink shared with another root
 (`prune_safe`). Its `cache info` is pointed at an empty temporary root; the
 command you pass may itself download pex, for example through `uvx`.
 
+## Reporting Friction
+
+If the skill or one of its helpers misled an agent, or a recipe in it failed,
+open an issue with the "Pants skill friction" form:
+https://github.com/ZdenekM/pants-agent-skills/issues/new/choose. The tracker is
+public: describe the problem in generic terms with a minimal synthetic example,
+without private code, names, paths, or secrets. The installed skill tells agents
+when to offer such a report and how to draft it
+(`skills/pants/references/reporting-friction.md`); the user submits it.
+
 ## Development Notes
 
 When improving the skill from a real local repository, extract workflow rules,
