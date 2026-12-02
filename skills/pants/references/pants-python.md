@@ -15,6 +15,11 @@ Prefer target generators where they match the repo's existing style. After
 adding files, use `pants tailor <path>` or `pants update-build-files <path>`
 when BUILD metadata may need regeneration.
 
+Before changing Python behavior, inspect what Pants actually uses: enabled
+backends, requirement generators, resolves and their lockfiles, module
+mappings, interpreter constraints (`[python].interpreter_constraints` and
+per-target overrides), and tool lockfiles.
+
 When adding the first tests in a tree, prove Pants owns them before relying on
 `pants test <test-spec>`. Create or generate the matching `python_tests` target
 and verify ownership with `pants list <test-spec>` or the narrowest relevant

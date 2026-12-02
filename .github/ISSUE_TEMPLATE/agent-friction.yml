@@ -57,7 +57,7 @@ body:
     id: skill-version
     attributes:
       label: Skill version
-      description: Optional. A commit of this repository, or the date the skill was installed.
+      description: Optional. The installed bundle's VERSION file, and the commit if the copy came from a checkout.
   - type: checkboxes
     id: privacy
     attributes:

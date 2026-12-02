@@ -119,6 +119,14 @@ When validating an installed copy under a hidden directory such as
 `.agents/skills/pants`, run targeted checks against the installed helper scripts
 if the target repository's normal scanners skip dot-directories.
 
+## Versions And Releases
+
+`skills/pants/VERSION` holds the bundle's version (SemVer); `CHANGELOG.md`
+lists what each version changed. To release: move the `Unreleased` entries
+under a new `## [<version>] - <date>` heading, set `VERSION` to the same
+value (`scripts/validate_skill.py` checks they agree), merge, then tag
+`v<version>` and publish a GitHub release from the tag.
+
 ## License
 
 Apache License 2.0; see `LICENSE`. A redistributed copy of the `skills/pants/`

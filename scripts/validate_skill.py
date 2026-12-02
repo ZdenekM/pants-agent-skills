@@ -166,6 +166,23 @@ def validate_repo_scripts() -> None:
         fail("Installer must support runtime profiles and explicit target roots.")
 
 
+def validate_version() -> None:
+    version = (SKILL_DIR / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+        fail(f"skills/pants/VERSION must be MAJOR.MINOR.PATCH, got {version!r}.")
+    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^## \[([^\]]+)\]", changelog, flags=re.MULTILINE)
+    released = [heading for heading in headings if heading != "Unreleased"]
+    if not released or released[0] != version:
+        fail(f"CHANGELOG.md's newest release heading must be [{version}] (VERSION), found {released[:1]}.")
+
+
+def validate_bundle_license() -> None:
+    bundle = SKILL_DIR / "LICENSE.txt"
+    if not bundle.is_file() or bundle.read_bytes() != (REPO_ROOT / "LICENSE").read_bytes():
+        fail("skills/pants/LICENSE.txt must be a byte copy of LICENSE: the bundle is redistributed on its own.")
+
+
 def validate_references() -> None:
     expected = {
         "pants-core-workflow.md",
@@ -187,6 +204,8 @@ def main() -> int:
     checks = [
         validate_skill_md,
         validate_references,
+        validate_version,
+        validate_bundle_license,
         validate_no_private_paths,
         validate_probe_script,
         validate_cache_maintenance_script,

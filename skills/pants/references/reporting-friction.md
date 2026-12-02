@@ -32,7 +32,9 @@ Do not offer it when:
 ## Preparing The Report
 
 1. Name the instruction or helper involved (file and section, or script and
-   option) or the missing topic, and the Pants version if known.
+   option) or the missing topic, the Pants version if known, and the skill
+   version from the bundle's `VERSION` file (plus the commit, if the copy came
+   from a checkout).
 2. Search open and closed issues for it in generic terms:
    `gh issue list --repo ZdenekM/pants-agent-skills --state all --search "<terms>"`,
    or, without `gh`, give the user the link
