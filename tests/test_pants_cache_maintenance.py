@@ -1119,6 +1119,7 @@ class PantsParserFormsTest(unittest.TestCase):
             (self.buildroot / ".pants.bootstrap", "export CACHE_ROOT=/elsewhere"),
             (self.buildroot / ".pants.bootstrap", "export CACHE_ROOT+=/pants"),
             (self.buildroot / ".pants.bootstrap", "unset CACHE_ROOT"),
+            (self.buildroot / ".pants.bootstrap", ': "${CACHE_ROOT:=/elsewhere}"'),
             (self.buildroot / ".pants.bootstrap", "export INNER=/elsewhere"),
             (self.buildroot / ".env", "XDG_CACHE_HOME=/elsewhere"),
             (parent / ".env", "PANTS_GLOBAL_NAMED_CACHES_DIR=/elsewhere"),

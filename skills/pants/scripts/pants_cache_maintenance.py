@@ -64,7 +64,9 @@ CACHE_VARIABLE = re.compile(
 )
 
 # Variables the launcher sets itself, whatever their value here.
-LAUNCHER_VARIABLE = re.compile(r"SCIE.*|_?PANTS_(?:VERSION|DEBUG|BIN_NAME|BUILDROOT_OVERRIDE|SERVER_EXE)")
+LAUNCHER_VARIABLE = re.compile(
+    r"SCIE(?:_.*)?|_?PANTS_(?:(?:DEBUGPY_)?VERSION|DEBUG|BIN_NAME|BUILDROOT_OVERRIDE|SERVER_EXE|FREE_THREADED|TOML)"
+)
 
 # Pex roots are version-sharded: `unzipped_pexes/<v>` and `venvs/<v>` hold the
 # root entries, while the bootstraps and user code they point at live in
@@ -404,9 +406,10 @@ def check_launcher_files(buildroot: Path, env_names: set[str], problems: list[st
             continue
         text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
         found = set(CACHE_VARIABLE.findall(text))
-        # `$NAME` only reads a variable; any other use may change it.
-        changed = {"HOME", *env_names}
-        found.update(name for name in changed if re.search(rf"(?<![\w$])(?<!\$\{{){re.escape(name)}\b", text))
+        # `$NAME` and `${NAME}` only read a variable; any other use may change it.
+        for name in {"HOME", *env_names}:
+            if re.search(rf"(?<![\w$])(?:(?<!\$\{{){name}\b|{name}:=)", text):
+                found.add(name)
         if found:
             problems.append(
                 f"{path} mentions {', '.join(sorted(found))}. The Pants launcher loads that file, this helper does "
@@ -1027,7 +1030,6 @@ def build_report(
     }
     config_trusted = not problems
     warnings.extend(problems)
-    effective_real = {_real(path) for path, _, _ in resolved.values()}
 
     literal_tilde = inspect_literal_tilde(buildroot, resolved, warnings)
 
@@ -1149,7 +1151,7 @@ def build_report(
             # Never call a directory unused when it is, or contains, a live
             # cache: an ancestor of the effective path holds it, and deleting
             # it on this report's word would take the live cache with it.
-            if any(_within(key, live) or _within(live, key) for live in effective_real):
+            if any(_contains(candidate, live) or _contains(live, candidate) for live, _, _ in resolved.values()):
                 continue
             # An overridden option may have named the build root itself.
             if any(_contains(candidate, path) for path in protected):
