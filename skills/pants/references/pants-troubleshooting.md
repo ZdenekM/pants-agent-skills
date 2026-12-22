@@ -86,35 +86,46 @@ entry is reported with `inside_named_caches: true` and a note saying so.
 ## Why A Python Test Reran
 
 A successful test result is reused only when the whole process matches: input
-files, arguments, and environment. Beyond the sources, these change the key of a
-Pytest run (checked on Pants 2.32):
+files, arguments, environment, timeout, and platform. Beyond the sources, these
+change the key of a Pytest run (checked on Pants 2.32):
 
 - **`PATH` of the caller.** `[pex].executable_search_paths` defaults to
   `["<PATH>"]`, and Pants writes the expanded value into the script that starts
   Pytest. Any difference, even an extra empty directory, is a miss, so terminals
   and agents with their own shim directories do not share results. Fixed
-  directories such as `["/usr/bin", "/bin"]` in `pants.toml` avoid that; the
-  cost is that tests no longer find tools installed elsewhere.
-- **The interpreter's absolute path**, written into the same script.
+  directories such as `["/usr/local/bin", "/usr/bin", "/bin"]` avoid that. The
+  cost: this is the `PATH` of every Pex process, so tests, sdist builds, Python
+  tools, `run`, and `repl` stop finding compilers or `git` installed elsewhere.
+  List every directory the repo needs and propose it as a repo-wide change.
+- **The interpreter's absolute path**, written into the same script. It is found
+  through `[python-bootstrap].search_path`, which includes `<PATH>` by default
+  and is not affected by the option above.
 - **Passed-through variables**: `[subprocess-environment].env_vars` (by default
-  the locale and `SSL_CERT_*`) and `[test].extra_env_vars`.
+  the locale and `SSL_CERT_*`) and `extra_env_vars`, both the `[test]` option and
+  the target field.
 - **Coverage.** `--test-use-coverage` adds `--cov` arguments, so runs with and
   without coverage never share results.
 
 To find the difference, keep the sandbox of both runs and compare them.
-`--force` is needed because a cached result creates no sandbox:
+`--force` is needed because a cached result creates no sandbox. Each path is in
+the log line `Preserving local process execution dir <path> for Run Pytest for
+<test>`:
 
 ```bash
 pants --keep-sandboxes=always test --force <test>    # once in each environment
 diff <sandbox-1>/pytest_runner.pex_pex_shim.sh <sandbox-2>/pytest_runner.pex_pex_shim.sh
 diff <sandbox-1>/__run.sh <sandbox-2>/__run.sh
-diff -rq <sandbox-1> <sandbox-2>
+diff -rq -x .cache <sandbox-1> <sandbox-2>
 ```
+
+The `cd` line of `__run.sh` and test outputs such as the JUnit XML always
+differ. A different timeout or platform does not show there at all.
 
 Many tests rerunning after one unrelated edit usually means a broad dependency.
 Pants infers a dependency on every non-empty ancestor `__init__.py`
-(`[python-infer].init_files`), so assets or docs listed in the `dependencies` of
-the package root's target reach every test below it:
+(`[python-infer].init_files`), and for tests on every ancestor `conftest.py`. So
+assets or docs listed in the `dependencies` of the package root's target reach
+every test below it:
 
 ```bash
 pants dependencies --transitive <test>
@@ -256,11 +267,11 @@ Two failure modes worth planning for:
   Python lockfiles.
 - `local_store_dir`: defaults to `$HOME/.cache/pants/lmdb_store`; this stores
   local process results. In CI, preserve it only when the invalidation key is
-  broad enough, or prefer remote caching for fine-grained reuse. For Python
-  tests, expect CI and developer machines to share remote results only with the
-  same `PATH` value and interpreter path, not just the same OS and Python
-  version; this follows from the key described in "Why A Python Test Reran" and
-  was not measured.
+  broad enough, or prefer remote caching for fine-grained reuse. CI and
+  developer machines can share remote results of Python tests only when
+  everything in "Why A Python Test Reran" matches, above all the `PATH` value and
+  interpreter path, not just the OS and Python version (derived from the key, not
+  measured).
 - `pants_workdir`: defaults to `.pants.d/workdir` under the build root. It holds
   logs and temporary workdir state and is not the persistent cache.
 - `pants_distdir`: defaults to `dist/`. It holds package artifacts and is not a
@@ -277,9 +288,10 @@ in a `PANTS_*` variable, where `%(...)s` is not substituted either, use an
 absolute path. A configured `pantsrc_files` has the same trap since Pants 2.25:
 a `~/...` entry is silently ignored, although the built-in default
 `~/.pants.rc` works. The cache helper reports the stray directory as
-`literal_tilde_dir`. Fix the option first, then remove the directory by its
-absolute path or as `'./~'`. Never pass a bare `~` to `rm`: the shell turns it
-into the home directory.
+`literal_tilde_dir`. Fix the option first. Then, with no Pants running in that
+build root, check that the directory holds only Pants caches, and if the user
+agrees remove it by its absolute path. Never pass a bare `~` to `rm`: the shell
+turns it into the home directory.
 
 When measuring a pex root, count each inode once. Summing file sizes without
 deduplicating hardlinks overstates it several-fold and makes size-based limits

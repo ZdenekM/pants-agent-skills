@@ -27,10 +27,12 @@ cleanup is needed, prefer repo-local `.pants.d` paths when the repo uses them.
 
 ## Sharing A Cache Across Worktrees
 
-By default all build roots of a user already share `~/.cache/pants`. A repo that
-sets `local_store_dir` or `named_caches_dir` to a relative path gives every
-worktree its own cold cache instead. When the user asks to share it, override
-both in their personal `~/.pants.rc`, which applies to all their Pants repos:
+By default all build roots of a user already share `$XDG_CACHE_HOME/pants` or
+`~/.cache/pants`. A repo that sets `local_store_dir` or `named_caches_dir` to a
+relative path gives every worktree its own cold cache instead. Removing those
+lines from the repo's `pants.toml` shares it for everyone. If they must stay, and
+the user asks for a personal override, add it to their `~/.pants.rc`, keeping the
+file's other content. It applies to all their Pants repos:
 
 ```toml
 [GLOBAL]
@@ -39,12 +41,19 @@ named_caches_dir = "%(homedir)s/.cache/pants/named_caches"
 ```
 
 Do not write `~` there; Pants does not expand it (see the cache directory map in
-`pants-troubleshooting.md`). Sharing is safe for results: local store entries are
-keyed by a digest of their content or of the process, so a worktree with other
-sources gets other entries. The cost is contention: each store shard allows one
-writer at a time and pex takes locks in the named caches, so concurrent runs can
-wait for each other. The old per-worktree directories stay on disk; find them
-with the cache helper.
+`pants-troubleshooting.md`). A repo's own `.pants.rc` and `PANTS_*` variables
+still win, so confirm the result with `pants --no-pantsd help-advanced global`.
+
+Local store entries are keyed by a digest of their content or of the process, so
+a worktree with other sources gets other entries, not wrong ones. The costs:
+
+- Concurrent runs can wait for each other: each store shard allows one writer at
+  a time, and pex takes locks in the named caches.
+- The size limit is shared. Each repo's pantsd trims the store to a target from
+  its own `local_store_*_max_size_bytes`, so the smallest one wins.
+
+The old per-worktree directories stay on disk. While `pants.toml` still names
+them, the cache helper run in each worktree lists them as `shadowed_caches`.
 
 ## Temp Files
 

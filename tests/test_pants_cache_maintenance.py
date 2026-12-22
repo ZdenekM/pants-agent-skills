@@ -767,6 +767,7 @@ class UnexpandedPathTest(unittest.TestCase):
         self.assertEqual(payload["literal_tilde_dir"]["path"], str(self.buildroot / "~"))
         self.assertEqual(payload["literal_tilde_dir"]["live_caches"], ["local_store"])
         self.assertTrue(any("%(homedir)s" in item for item in payload["warnings"]), payload["warnings"])
+        self.assertTrue(payload["config_trusted"])
 
         run_helper(self.buildroot, "--limit", "local_store=0", "--apply")
         self.assertFalse(literal.exists())
@@ -812,10 +813,55 @@ class UnexpandedPathTest(unittest.TestCase):
         self.assertFalse(payload["apply"])
         self.assertTrue(store.exists())
 
-    def test_removing_the_tilde_spelling_does_not_disable_the_default_rc(self) -> None:
+    def test_removing_the_home_rc_depends_on_the_version_and_disables_apply(self) -> None:
+        """Pants up to 2.24 matched "~/.pants.rc" literally, newer ones the expanded path."""
         rc_path = write_pantsrc(self.buildroot, self.home / "named", self.home / "store")
-        set_global(self.buildroot, 'pantsrc_files.remove = ["~/.pants.rc"]')
-        self.assertIn(str(rc_path), run_helper(self.buildroot)["config_layers"])
+        original = (self.buildroot / "pants.toml").read_text(encoding="utf-8")
+        for spelling, still_read in (("~/.pants.rc", True), ("%(homedir)s/.pants.rc", False)):
+            with self.subTest(spelling):
+                (self.buildroot / "pants.toml").write_text(original, encoding="utf-8")
+                set_global(self.buildroot, f'pantsrc_files.remove = ["{spelling}"]')
+                payload = run_helper(self.buildroot, "--apply")
+                self.assertEqual(str(rc_path) in payload["config_layers"], still_read)
+                self.assertFalse(payload["apply"])
+
+    def test_adding_the_default_rc_again_keeps_apply(self) -> None:
+        write_pantsrc(self.buildroot, self.home / "named", self.home / "store")
+        set_global(self.buildroot, 'pantsrc_files.add = ["~/.pants.rc"]')
+        self.assertTrue(run_helper(self.buildroot, "--apply")["config_trusted"])
+
+    def test_unknown_placeholder_in_pantsrc_files_disables_apply(self) -> None:
+        set_global(self.buildroot, 'pantsrc_files = ["%(custom)s/.pants.rc"]')
+        self.assertFalse(run_helper(self.buildroot, "--apply")["apply"])
+
+    def test_unset_env_placeholder_never_deletes_the_build_root(self) -> None:
+        set_global(self.buildroot, 'local_store_dir = "%(env.NO_SUCH_VARIABLE)s"', "pantsrc_files = []")
+        payload = run_helper(self.buildroot, "--limit", "local_store=0", "--apply")
+        self.assertFalse(payload["apply"])
+        self.assertTrue((self.buildroot / "pants.toml").exists())
+
+    def test_cache_option_containing_the_build_root_or_home_is_never_deleted(self) -> None:
+        set_global(self.buildroot, "pantsrc_files = []")
+        (self.home / "keep").write_bytes(b"x")
+        for value in (".", "..", str(self.home)):
+            with self.subTest(value):
+                payload = run_helper(
+                    self.buildroot, "--limit", "local_store=0", "--apply", env={"PANTS_LOCAL_STORE_DIR": value}
+                )
+                self.assertFalse(payload["apply"])
+                self.assertTrue((self.buildroot / "pants.toml").exists())
+                self.assertTrue((self.home / "keep").exists())
+
+    def test_launcher_cache_under_a_literal_tilde_is_reported(self) -> None:
+        launcher = self.buildroot / "~" / "nce"
+        launcher.mkdir(parents=True)
+        payload = run_helper(self.buildroot, env={"SCIE_BASE": str(launcher)})
+        self.assertEqual(payload["literal_tilde_dir"]["live_caches"], ["launcher"])
+
+    @unittest.skipIf(os.name == "nt", "needs symlinks")
+    def test_symlink_named_tilde_is_not_walked(self) -> None:
+        os.symlink(self.home, self.buildroot / "~")
+        self.assertIsNone(run_helper(self.buildroot)["literal_tilde_dir"])
 
     def test_missing_config_file_disables_apply(self) -> None:
         (self.home / "extra.toml").write_text("[GLOBAL]\n", encoding="utf-8")
