@@ -91,11 +91,11 @@ change the key of a Pytest run (checked on Pants 2.32):
 
 - **`PATH` of the caller.** `[pex].executable_search_paths` defaults to
   `["<PATH>"]`, and Pants writes the expanded value into the script that starts
-  Pytest. Any difference, even an extra empty directory, is a miss, so terminals
+  Pytest. Any other list, even with one more empty directory, is a miss, so terminals
   and agents with their own shim directories do not share results. Fixed
   directories such as `["/usr/local/bin", "/usr/bin", "/bin"]` avoid that. The
-  cost: this is the `PATH` of every Pex process, so tests, sdist builds, Python
-  tools, `run`, and `repl` stop finding compilers or `git` installed elsewhere.
+  cost: this is the `PATH` of nearly every Pex process, so tests, sdist builds, and
+  Python tools stop finding compilers or `git` installed elsewhere.
   List every directory the repo needs and propose it as a repo-wide change.
 - **The interpreter's absolute path**, written into the same script. It is found
   through `[python-bootstrap].search_path`, which includes `<PATH>` by default
@@ -113,17 +113,22 @@ the log line `Preserving local process execution dir <path> for Run Pytest for
 
 ```bash
 pants --keep-sandboxes=always test --force <test>    # once in each environment
-diff <sandbox-1>/pytest_runner.pex_pex_shim.sh <sandbox-2>/pytest_runner.pex_pex_shim.sh
-diff <sandbox-1>/__run.sh <sandbox-2>/__run.sh
-diff -rq -x .cache -x __pycache__ <sandbox-1> <sandbox-2>
+A=<sandbox-1>; B=<sandbox-2>
+diff -rq -x .cache -x __pycache__ "$A" "$B"
+for f in pytest_runner.pex_pex_shim.sh __run.sh; do    # names of changed variables and options
+  diff <(tr ' ' '\n' < "$A/$f") <(tr ' ' '\n' < "$B/$f") | grep -oE '^[<>] [-A-Za-z_][-A-Za-z0-9_]*='
+done
+grep -h '^execute_pex_args=' "$A"/pytest_runner.pex_pex_shim.sh "$B"/pytest_runner.pex_pex_shim.sh    # interpreter
 ```
 
-The `cd` line of `__run.sh` and test outputs such as the JUnit XML always
+Both scripts hold the values of passed-through variables, possibly secrets: do
+not print them whole. `__run.sh` and test outputs such as the JUnit XML always
 differ. A different timeout or platform does not show there at all.
 
 Many tests rerunning after one unrelated edit usually means a broad dependency.
 Pants infers a dependency on every non-empty ancestor `__init__.py`
-(`[python-infer].init_files`), and for tests on every ancestor `conftest.py`. So
+(`[python-infer].init_files`), and for tests on every ancestor `conftest.py`, when a
+target of the same resolve owns the file. So
 assets or docs listed in the `dependencies` of the package root's target reach
 every test below it:
 

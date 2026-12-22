@@ -15,9 +15,10 @@ and is tagged `v<version>`.
   directory Pants does not use. `PEX_ROOT` is still expanded.
 - It reports a directory literally named `~` in the build root as
   `literal_tilde_dir`. It refuses `--apply` when the rc files in effect depend on
-  the Pants version, when `PANTS_CONFIG_FILES` names a missing file, when a
+  the Pants version, when a config file is missing or unreadable, when a
   `%(env.X)s` variable is unset (before, `--apply` could then delete the build
-  root), and when a cache path contains the build root or the home directory.
+  root), and when a cache path contains the build root, the home directory, or
+  another cache.
 - References: what is in a Python test's cache key and how to compare two runs,
   broad dependencies through a package-root `__init__.py`, the `~` trap, and
   sharing one cache across worktrees.

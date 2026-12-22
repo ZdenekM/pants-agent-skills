@@ -840,6 +840,35 @@ class UnexpandedPathTest(unittest.TestCase):
         self.assertFalse(payload["apply"])
         self.assertTrue((self.buildroot / "pants.toml").exists())
 
+    def test_unset_env_placeholder_is_noticed_even_when_it_has_no_effect(self) -> None:
+        original = (self.buildroot / "pants.toml").read_text(encoding="utf-8")
+        for line in (
+            'pantsrc_files.remove = ["%(env.NO_SUCH_VARIABLE)s/.pants.rc"]',
+            'pants_distdir = "%(env.NO_SUCH_VARIABLE)s"',
+        ):
+            with self.subTest(line):
+                (self.buildroot / "pants.toml").write_text(original, encoding="utf-8")
+                set_global(self.buildroot, line)
+                self.assertFalse(run_helper(self.buildroot, "--apply")["config_trusted"])
+
+    def test_directory_in_place_of_a_config_file_disables_apply(self) -> None:
+        set_global(self.buildroot, 'pantsrc_files = ["extra"]')
+        (self.buildroot / "extra").mkdir()
+        self.assertFalse(run_helper(self.buildroot, "--apply")["apply"])
+        env = {"PANTS_CONFIG_FILES": "+['extra']", "PANTS_PANTSRC": "false"}
+        self.assertFalse(run_helper(self.buildroot, "--apply", env=env)["apply"])
+
+    def test_limit_on_one_cache_never_deletes_another_nested_in_it(self) -> None:
+        set_global(
+            self.buildroot, 'local_store_dir = "c"', 'named_caches_dir = "c/named"', "pantsrc_files = []"
+        )
+        named = self.buildroot / "c" / "named"
+        named.mkdir(parents=True)
+        (named / "data").write_bytes(b"x")
+        payload = run_helper(self.buildroot, "--limit", "local_store=0", "--apply")
+        self.assertFalse(payload["apply"])
+        self.assertTrue(named.exists())
+
     def test_cache_option_containing_the_build_root_or_home_is_never_deleted(self) -> None:
         set_global(self.buildroot, "pantsrc_files = []")
         (self.home / "keep").write_bytes(b"x")

@@ -40,6 +40,8 @@ from pants_repo_probe import _list_option, find_buildroot, load_toml
 CACHE_NAMES = ("launcher", "named_caches", "local_store")
 BYTES_PER_MB = 1024 * 1024
 
+ENV_PLACEHOLDER = re.compile(r"%\(env\.([A-Za-z_][A-Za-z0-9_]*)\)s")
+
 # Environment overrides take precedence over every config file.
 ENV_OVERRIDES = {
     "named_caches": "PANTS_NAMED_CACHES_DIR",
@@ -146,12 +148,8 @@ def interpolate(value: Any, buildroot: Path, home: Path) -> Any:
     if not isinstance(value, str):
         return value
     value = value.replace("%(homedir)s", str(home)).replace("%(buildroot)s", str(buildroot))
-    return re.sub(
-        r"%\(env\.([A-Za-z_][A-Za-z0-9_]*)\)s",
-        # Pants rejects an unset variable. Keep the placeholder, so deletion is refused.
-        lambda match: os.environ.get(match.group(1), match.group(0)),
-        value,
-    )
+    # Pants rejects an unset variable. Keep the placeholder, so deletion is refused.
+    return ENV_PLACEHOLDER.sub(lambda match: os.environ.get(match.group(1), match.group(0)), value)
 
 
 def has_unresolved_interpolation(path: Path) -> bool:
@@ -228,7 +226,16 @@ def config_layers(
         parsed = load_toml(path, local)
         warnings.extend(local)
         config_problems.extend(local)
-        return _global_scope(parsed)
+        # Pants rejects the whole file over one unset variable. Check here, before a
+        # list edit or an override can hide the placeholder.
+        text = json.dumps(parsed, default=str)
+        unset = sorted({name for name in ENV_PLACEHOLDER.findall(text) if name not in os.environ})
+        if unset:
+            problem(f"{path} uses unset environment variables: {', '.join(unset)}. Pants rejects it.")
+        scope = _global_scope(parsed)
+        if "%(" in json.dumps(interpolate(scope.get("pantsrc_files"), buildroot, home), default=str):
+            problem(f"{path} uses a placeholder this helper does not support in pantsrc_files.")
+        return scope
 
     def problem(message: str) -> None:
         warnings.append(message)
@@ -245,9 +252,8 @@ def config_layers(
     base: dict[str, Any] = {}
     for raw_config in config_files:
         config_path = buildroot / raw_config
-        if not config_path.is_file():
-            if not config_path.exists():
-                problem(f"PANTS_CONFIG_FILES names {raw_config}, which does not exist (\"~\" is not expanded).")
+        if _exists(config_path) is False:
+            problem(f"PANTS_CONFIG_FILES names {raw_config}, which does not exist (\"~\" is not expanded).")
             continue
         scope = read(config_path)
         layers.append((str(config_path), scope))
@@ -273,12 +279,12 @@ def config_layers(
             files = _apply_list_ops(interpolate(base["pantsrc_files"], buildroot, home), files)
         if env_files is not None and env_files.strip():
             files = _parse_env_list(env_files, files)
-        for raw in files:
-            if has_unresolved_interpolation(Path(raw)) and not expand:
-                problem(f"Unsupported or unset placeholder in pantsrc_files entry {raw}.")
         paths = [buildroot / (expand_tilde(raw, home) if expand else raw) for raw in files]
         # Of a repeated file only the last position matters.
-        return [path for index, path in enumerate(paths) if path.is_file() and path not in paths[index + 1 :]]
+        return [
+            path for index, path in enumerate(paths)
+            if _exists(path) is not False and path not in paths[index + 1 :]
+        ]
 
     # Since 2.25 Pants expands "~" in its built-in default before `.add`/`.remove`
     # apply, and never in a configured entry; older versions expanded the final list.
@@ -794,7 +800,7 @@ def build_report(
 ) -> tuple[dict[str, Any], int]:
     warnings: list[str] = []
     # Not resolved: Pants matches `pantsrc_files.remove` entries against $HOME as spelled.
-    home = Path(os.path.abspath(home.expanduser()))
+    home = Path.cwd() / home.expanduser()
     buildroot = find_buildroot(cwd)
     if buildroot is None:
         return (
@@ -845,16 +851,23 @@ def build_report(
             + ", ".join(unresolved)
             + ". Resolve with `pants --no-pantsd help-advanced global`."
         )
+    unsafe = []
     for name in CACHE_NAMES:
         target = _real(resolved[name][0])
-        if any(_within(_real(kept), target) for kept in (buildroot, home)):
-            unresolved.append(target)
-            warnings.append(f"{name} resolves to {target}, which contains the build root or the home directory.")
-    if apply and (not config_trusted or unresolved):
-        apply = False
+        kept = [buildroot, home, Path.home(), *(resolved[other][0] for other in CACHE_NAMES if other != name)]
+        inside = sorted({str(path) for path in kept if _within(_real(path), target)})
+        if inside:
+            unsafe.append(name)
+            warnings.append(f"{name} resolves to {target}, which contains {', '.join(inside)}.")
+    confident = config_trusted and not unresolved and not unsafe
+    if not confident:
         warnings.append(
-            "--apply was disabled: cache locations could not be resolved with confidence."
+            "Cache locations could not be resolved with confidence: do not delete a directory because "
+            "this report calls it unused, and check `pants --no-pantsd help-advanced global` first."
         )
+    if apply and not confident:
+        apply = False
+        warnings.append("--apply was disabled.")
 
     named_caches_path = resolved["named_caches"][0]
     pex_root_paths: list[tuple[str, Path, str]] = [
