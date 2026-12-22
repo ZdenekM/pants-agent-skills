@@ -289,9 +289,9 @@ Two failure modes worth planning for:
   everything in "Why A Python Test Reran" matches, above all the `PATH` value and
   interpreter path, not just the OS and Python version (derived from the key, not
   measured).
-- `XDG_CACHE_HOME`, when set, replaces `$HOME/.cache` in the last two on every OS
-  (macOS included, where neither is under `Library/Caches`), and in the launcher
-  cache on Linux.
+- A non-empty `XDG_CACHE_HOME` replaces `$HOME/.cache` in the last two on every OS
+  (macOS included, where neither is under `Library/Caches`). On Linux an absolute
+  one also moves the launcher cache, unless `SCIE_BASE` sets that.
 - `pants_workdir`: defaults to `.pants.d/workdir` under the build root. It holds
   logs and temporary workdir state and is not the persistent cache.
 - `pants_distdir`: defaults to `dist/`. It holds package artifacts and is not a

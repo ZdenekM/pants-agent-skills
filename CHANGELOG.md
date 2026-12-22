@@ -17,11 +17,9 @@ and is tagged `v<version>`.
   - a list value without brackets (`PANTS_CONFIG_FILES=pants.ci.toml`) adds one
     entry, `-[...]` removes entries, and list edits accumulate over config files;
   - options in `[DEFAULT]` apply when `[GLOBAL]` does not set them;
-  - a `~` in `SCIE_BASE` is expanded, and an environment value that is not UTF-8
-    counts as unset.
-- `%(name)s` placeholders defined in `[DEFAULT]` or in the same section are resolved,
-  and a `%(...)s` in a `PANTS_*` variable is taken literally. Before, both disabled
-  `--apply`.
+  - a `~` in the launcher's cache path is expanded, and a Pants option value in the
+    environment that is not UTF-8 counts as unset.
+- `%(name)s` placeholders defined in `[DEFAULT]` or in the same section are resolved.
 - It refuses `--apply` for forms it does not read: `@file` values, tuples, chained
   edits (`+[...],-[...]`) and backslash escapes in a list string, values Pants
   rejects, and a `.pants.bootstrap` or `.env` that names a variable deciding a cache
