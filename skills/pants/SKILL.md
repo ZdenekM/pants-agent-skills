@@ -48,7 +48,7 @@ Treat every window, terminal, or agent session as its own Pants project: re-prob
 - `references/pants-python.md`: requirement targets, resolves, lockfiles, tool lockfiles, pytest.
 - `references/pants-docker-shell.md`: Docker images, shell scripts and commands, packaging.
 - `references/running-pants-from-agents.md`: before long or broad runs, when a run stalls or waits on a lock, or the environment may be read-only.
-- `references/pants-troubleshooting.md`: import errors, sandbox failures, pantsd and cache diagnosis, cache cleanup and pex prune.
-- `references/parallel-pants-workspaces.md`: several Pants repos, workspaces, or agent sessions at once.
+- `references/pants-troubleshooting.md`: import errors, sandbox failures, why a test reran or missed the cache, pantsd and cache diagnosis, cache cleanup and pex prune.
+- `references/parallel-pants-workspaces.md`: several Pants repos, workspaces, or agent sessions at once; sharing a cache across worktrees.
 - `references/sources.md`: current upstream documentation links.
 - `references/reporting-friction.md`: when an instruction or helper here misled you or failed, or a general Pants symptom that cost real time is not covered, before offering the user a report.

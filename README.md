@@ -88,7 +88,8 @@ still create local cache or daemon state such as `.pants.d/`.
 
 `skills/pants/scripts/pants_cache_maintenance.py` reports Pants cache directory
 sizes by default. It only deletes cache directories when `--apply` and explicit
-per-cache `--limit NAME=MB` controls are provided. For each pex root it also
+per-cache `--limit NAME=MB` controls are provided. It also reports a directory
+literally named `~` in the build root (`literal_tilde_dir`). For each pex root it also
 reports leaked resolve staging and the populated layout shards; with
 `--pex3 COMMAND` it says whether that `pex3 cache prune` can see all of them
 and owns its stores alone, not through a symlink shared with another root

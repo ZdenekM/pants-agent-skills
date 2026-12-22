@@ -40,10 +40,6 @@ from pants_repo_probe import _list_option, find_buildroot, load_toml
 CACHE_NAMES = ("launcher", "named_caches", "local_store")
 BYTES_PER_MB = 1024 * 1024
 
-# Pants reads these after pants.toml; later files win. Mirrors the default
-# value of the `pantsrc_files` option.
-DEFAULT_PANTSRC_FILES = ("/etc/pantsrc", "~/.pants.rc", ".pants.rc")
-
 # Environment overrides take precedence over every config file.
 ENV_OVERRIDES = {
     "named_caches": "PANTS_NAMED_CACHES_DIR",
@@ -109,7 +105,7 @@ def user_pex_roots(home: Path) -> list[Path]:
         # PEX_ROOT is routinely exported as "~/.cache/pex"; without expansion
         # that is a relative path that never exists and the user's real pex
         # root drops out of the report entirely.
-        roots.append(expand_pants_path(env_root, primary, home, home))
+        roots.append(expand_pex_root(env_root, home))
     roots.extend([primary, home / ".pex"])
 
     seen: set[str] = set()
@@ -122,34 +118,51 @@ def user_pex_roots(home: Path) -> list[Path]:
     return unique
 
 
-def expand_pants_path(value: Any, default: Path, buildroot: Path, home: Path) -> Path:
-    if not isinstance(value, str) or not value.strip():
-        return default
-
-    # Expand environment variables on the raw value, before interpolation, so a
-    # "$" inside the buildroot or home path is never treated as a variable.
-    expanded = os.path.expandvars(value)
-    expanded = expanded.replace("%(homedir)s", str(home)).replace("%(buildroot)s", str(buildroot))
-    expanded = re.sub(
-        r"%\(env\.([A-Za-z_][A-Za-z0-9_]*)\)s",
-        lambda match: os.environ.get(match.group(1), ""),
-        expanded,
-    )
-
+def expand_pex_root(value: str, home: Path) -> Path:
+    """Expand PEX_ROOT; pex itself expands "~" there, unlike Pants in its options."""
     # Resolve "~" against the home passed in, not the process environment, so a
     # caller can point the whole resolution at a different home directory.
     # "~user" is deliberately NOT expanded: consulting the system password
     # database would escape that home.
+    expanded = os.path.expandvars(value)
     if expanded == "~":
-        expanded = str(home)
-    elif expanded.startswith("~/") or expanded.startswith("~" + os.sep):
-        remainder = expanded[2:].lstrip("/").lstrip(os.sep)
-        expanded = str(home / remainder) if remainder else str(home)
+        return home
+    if expanded.startswith("~/") or expanded.startswith("~" + os.sep):
+        expanded = expanded[2:].lstrip("/").lstrip(os.sep)
+    return home / expanded
 
-    path = Path(expanded)
-    if path.is_absolute():
-        return path
-    return buildroot / path
+
+def default_pantsrc_files(home: Path) -> list[str]:
+    """The default `pantsrc_files`: read after pants.toml, later files win.
+
+    Since 2.25 Pants expands "~" in this built-in default only, not in a
+    configured list.
+    """
+    return ["/etc/pantsrc", str(home / ".pants.rc"), ".pants.rc"]
+
+
+def interpolate(value: Any, buildroot: Path, home: Path) -> Any:
+    """Substitute the `%(...)s` placeholders Pants supports in config files.
+
+    Config files only: Pants takes `PANTS_*` environment values literally. It
+    expands neither "~" nor "$VAR" in either place.
+    """
+    if isinstance(value, dict):
+        return {key: interpolate(item, buildroot, home) for key, item in value.items()}
+    if isinstance(value, list):
+        return [interpolate(item, buildroot, home) for item in value]
+    if not isinstance(value, str):
+        return value
+    value = value.replace("%(homedir)s", str(home)).replace("%(buildroot)s", str(buildroot))
+    return re.sub(
+        r"%\(env\.([A-Za-z_][A-Za-z0-9_]*)\)s",
+        lambda match: os.environ.get(match.group(1), ""),
+        value,
+    )
+
+
+def is_tilde_path(value: str) -> bool:
+    return value == "~" or value.startswith("~/")
 
 
 def has_unresolved_interpolation(path: Path) -> bool:
@@ -228,6 +241,10 @@ def config_layers(
         config_problems.extend(local)
         return _global_scope(parsed)
 
+    def problem(message: str) -> None:
+        warnings.append(message)
+        config_problems.append(message)
+
     default_config = buildroot / "pants.toml"
     env_config = os.environ.get("PANTS_CONFIG_FILES")
     if env_config is not None and env_config.strip():
@@ -238,8 +255,10 @@ def config_layers(
     layers: list[tuple[str, dict[str, Any]]] = []
     base: dict[str, Any] = {}
     for raw_config in config_files:
-        config_path = expand_pants_path(raw_config, default_config, buildroot, home)
+        config_path = buildroot / raw_config
         if not config_path.is_file():
+            if config_path != default_config:
+                problem(f"PANTS_CONFIG_FILES names {raw_config}, which does not exist (\"~\" is not expanded).")
             continue
         scope = read(config_path)
         layers.append((str(config_path), scope))
@@ -258,16 +277,24 @@ def config_layers(
     if "pantsrc_files" in base:
         # An explicit empty list disables rc files; `.add`/`.remove` adjust the
         # defaults rather than replacing them.
-        rc_files = _apply_list_ops(base["pantsrc_files"], list(DEFAULT_PANTSRC_FILES))
+        rc_files = _apply_list_ops(
+            interpolate(base["pantsrc_files"], buildroot, home), default_pantsrc_files(home)
+        )
     else:
-        rc_files = list(DEFAULT_PANTSRC_FILES)
+        rc_files = default_pantsrc_files(home)
 
     env_files = os.environ.get("PANTS_PANTSRC_FILES")
     if env_files is not None and env_files.strip():
         rc_files = _parse_env_list(env_files, rc_files)
 
     for raw in rc_files:
-        rc_path = expand_pants_path(raw, buildroot, buildroot, home)
+        if is_tilde_path(raw) and (home / raw[2:]).is_file():
+            # Pants up to 2.24 expanded this, so which file is live depends on the version.
+            problem(
+                f"pantsrc_files names {raw}: Pants 2.25 and newer do not expand \"~\" there and ignore "
+                "that file. Write %(homedir)s/... in pants.toml, or an absolute path in the environment."
+            )
+        rc_path = buildroot / raw
         if rc_path.is_file():
             layers.append((str(rc_path), read(rc_path)))
     return layers, not config_problems
@@ -294,11 +321,13 @@ def resolve_cache_option(
 
     effective = default
     source = "default"
+    # pathlib leaves "~" and "$VAR" alone, and so does Pants: "~/x" is the
+    # directory "<buildroot>/~/x".
     for label, scope in layers:
         value = scope.get(key)
         if not isinstance(value, str) or not value.strip():
             continue
-        resolved = expand_pants_path(value, default, buildroot, home)
+        resolved = buildroot / interpolate(value, buildroot, home)
         candidates.append((resolved, label))
         effective = resolved
         source = label
@@ -306,7 +335,7 @@ def resolve_cache_option(
     env_name = ENV_OVERRIDES.get(name)
     env_value = os.environ.get(env_name) if env_name else None
     if env_value and env_value.strip():
-        resolved = expand_pants_path(env_value, default, buildroot, home)
+        resolved = buildroot / env_value
         candidates.append((resolved, f"env:{env_name}"))
         effective = resolved
         source = f"env:{env_name}"
@@ -736,6 +765,34 @@ def prune_check(root: Path, layout: dict[str, str] | None, warnings: list[str]) 
     }
 
 
+def inspect_literal_tilde(
+    buildroot: Path, resolved: dict[str, tuple[Path, str, list[tuple[Path, str]]]], warnings: list[str]
+) -> dict[str, Any] | None:
+    """Report a directory literally named "~" in the build root.
+
+    Pants creates one when a cache option starts with "~/". Report-only: it may
+    hold the live cache.
+    """
+    literal = buildroot / "~"
+    live = sorted(name for name, (path, _, _) in resolved.items() if literal in (path, *path.parents))
+    for name in live:
+        warnings.append(
+            f"{CONFIG_KEYS[name]} from {resolved[name][1]} starts with \"~\", which Pants does not expand: "
+            f"the cache is {resolved[name][0]}, one per build root. Write %(homedir)s/... in a config "
+            "file, or an absolute path in the environment."
+        )
+    # A symlink named "~" probably leads to the real home: do not walk it.
+    if literal.is_symlink() or not literal.is_dir():
+        return None
+    entry = inspect_reported_dir("literal_tilde", literal, "literal_tilde", warnings)
+    entry["live_caches"] = live
+    warnings.append(
+        f"{literal} is a directory literally named \"~\", not the home directory. Fix the option first and "
+        "look at what it holds; then delete it only by this absolute path, never as an unquoted ~."
+    )
+    return entry
+
+
 def build_report(
     cwd: Path, home: Path, limits: dict[str, int], apply: bool, pex3: str | None = None
 ) -> tuple[dict[str, Any], int]:
@@ -751,6 +808,7 @@ def build_report(
                 "home": str(home),
                 "caches": [],
                 "shadowed_caches": [],
+                "literal_tilde_dir": None,
                 "pex_roots": [],
                 "warnings": ["No pants.toml found in current directory or parents."],
             },
@@ -774,6 +832,8 @@ def build_report(
         name: resolve_cache_option(name, layers, defaults[name], buildroot, home) for name in CACHE_NAMES
     }
     effective_real = {_real(path) for path, _, _ in resolved.values()}
+
+    literal_tilde = inspect_literal_tilde(buildroot, resolved, warnings)
 
     # Refuse deletion whenever the resolved location is not trustworthy: an
     # unreadable config silently falls back to defaults, and an unsupported
@@ -925,6 +985,7 @@ def build_report(
             "config_trusted": config_trusted,
             "caches": caches,
             "shadowed_caches": shadowed_caches,
+            "literal_tilde_dir": literal_tilde,
             "pex_roots": pex_roots,
             "warnings": warnings,
         },

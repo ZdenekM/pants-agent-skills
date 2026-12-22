@@ -6,6 +6,20 @@ and is tagged `v<version>`.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+- `pants_cache_maintenance.py` resolves paths as Pants does: no `~` or `$VAR`
+  expansion in `local_store_dir`, `named_caches_dir`, a configured
+  `pantsrc_files`, or `PANTS_CONFIG_FILES`, and no `%(...)s` substitution in
+  `PANTS_*` values. Before, it could report, and with `--apply` delete, a
+  directory Pants does not use. `PEX_ROOT` is still expanded.
+- It reports a directory literally named `~` in the build root as
+  `literal_tilde_dir`, and refuses `--apply` when `pantsrc_files` names an
+  existing file through `~` or `PANTS_CONFIG_FILES` names a missing one.
+- References: what is in a Python test's cache key and how to compare two runs,
+  broad dependencies through a package-root `__init__.py`, the `~` trap, and
+  sharing one cache across worktrees.
+
 ## [0.1.0] - 2026-12-02
 
 First versioned release of the bundle as it stood after the agent-transcript

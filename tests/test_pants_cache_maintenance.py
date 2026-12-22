@@ -167,7 +167,7 @@ class PantsrcResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             buildroot = Path(tmp) / "repo"
             shutil.copytree(FIXTURE, buildroot)
-            declared_named, _ = configure_relative_caches(buildroot, pantsrc_files='["~/.pants.rc"]')
+            declared_named, _ = configure_relative_caches(buildroot, pantsrc_files='["%(homedir)s/.pants.rc"]')
             declared_named.mkdir(parents=True)
             (declared_named / "stale.bin").write_bytes(b"x" * 64)
 
@@ -188,7 +188,7 @@ class PantsrcResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             buildroot = Path(tmp) / "repo"
             shutil.copytree(FIXTURE, buildroot)
-            configure_relative_caches(buildroot, pantsrc_files='["~/.pants.rc"]')
+            configure_relative_caches(buildroot, pantsrc_files='["%(homedir)s/.pants.rc"]')
             write_pantsrc(buildroot, Path(tmp) / "rc" / "named", Path(tmp) / "rc" / "store")
 
             env_named = Path(tmp) / "fromenv" / "named"
@@ -216,7 +216,7 @@ class PantsrcResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             buildroot = Path(tmp) / "repo"
             shutil.copytree(FIXTURE, buildroot)
-            declared_named, _ = configure_relative_caches(buildroot, pantsrc_files='["~/.pants.rc"]')
+            declared_named, _ = configure_relative_caches(buildroot, pantsrc_files='["%(homedir)s/.pants.rc"]')
             declared_named.mkdir(parents=True)
             (declared_named / "stale.bin").write_bytes(b"x")
 
@@ -266,7 +266,7 @@ class ShadowDetectionTest(unittest.TestCase):
             text = text.replace(
                 "[source]",
                 f'named_caches_dir = "{(link_dir / "named").as_posix()}"\n'
-                'pantsrc_files = ["~/.pants.rc"]\n\n[source]',
+                'pantsrc_files = ["%(homedir)s/.pants.rc"]\n\n[source]',
             )
             pants_toml.write_text(text, encoding="utf-8")
             write_pantsrc(buildroot, real_cache, Path(tmp) / "real" / "store")
@@ -708,7 +708,7 @@ class ConfigResolutionEdgeCaseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             buildroot = Path(tmp) / "repo"
             shutil.copytree(FIXTURE, buildroot)
-            configure_relative_caches(buildroot, pantsrc_files='["~/.pants.rc"]')
+            configure_relative_caches(buildroot, pantsrc_files='["%(homedir)s/.pants.rc"]')
             live_named = Path(tmp) / "rc" / "named"
             write_pantsrc(buildroot, live_named, Path(tmp) / "rc" / "store")
 
@@ -725,13 +725,105 @@ class ConfigResolutionEdgeCaseTest(unittest.TestCase):
             buildroot = Path(tmp) / "repo"
             shutil.copytree(FIXTURE, buildroot)
             declared_named, _ = configure_relative_caches(
-                buildroot, pantsrc_files='{ remove = ["~/.pants.rc"] }'
+                buildroot, pantsrc_files='{ remove = ["%(homedir)s/.pants.rc"] }'
             )
             write_pantsrc(buildroot, Path(tmp) / "rc" / "named", Path(tmp) / "rc" / "store")
 
             payload = run_helper(buildroot)
 
             self.assertEqual(cache_by_name(payload)["named_caches"]["path"], str(declared_named))
+
+
+def set_global(buildroot: Path, *lines: str) -> None:
+    pants_toml = buildroot / "pants.toml"
+    text = pants_toml.read_text(encoding="utf-8")
+    pants_toml.write_text(text.replace("[source]", "\n".join(lines) + "\n\n[source]"), encoding="utf-8")
+
+
+class UnexpandedPathTest(unittest.TestCase):
+    """Pants expands neither "~" nor "$VAR" in its options (checked on 2.32.1)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.buildroot = Path(tmp.name) / "repo"
+        shutil.copytree(FIXTURE, self.buildroot)
+        self.home = Path(tmp.name) / "home"
+        self.home.mkdir()
+
+    def store_path(self, **env: str) -> str:
+        return str(cache_by_name(run_helper(self.buildroot, env=env))["local_store"]["path"])
+
+    def test_tilde_cache_is_the_literal_directory_and_home_is_never_deleted(self) -> None:
+        set_global(self.buildroot, 'local_store_dir = "~/store"', "pantsrc_files = []")
+        in_home = self.home / "store"
+        literal = self.buildroot / "~" / "store"
+        for path in (in_home, literal):
+            path.mkdir(parents=True)
+            (path / "data").write_bytes(b"x")
+
+        payload = run_helper(self.buildroot)
+        self.assertEqual(cache_by_name(payload)["local_store"]["path"], str(literal))
+        self.assertEqual(payload["literal_tilde_dir"]["path"], str(self.buildroot / "~"))
+        self.assertEqual(payload["literal_tilde_dir"]["live_caches"], ["local_store"])
+        self.assertTrue(any("%(homedir)s" in item for item in payload["warnings"]), payload["warnings"])
+
+        run_helper(self.buildroot, "--limit", "local_store=0", "--apply")
+        self.assertFalse(literal.exists())
+        self.assertTrue(in_home.exists())
+
+    def test_leftover_literal_tilde_is_reported_after_the_option_is_fixed(self) -> None:
+        set_global(self.buildroot, 'local_store_dir = "%(homedir)s/store"', "pantsrc_files = []")
+        leftover = self.buildroot / "~" / "store"
+        leftover.mkdir(parents=True)
+
+        payload = run_helper(self.buildroot, "--limit", "local_store=0", "--apply")
+        self.assertEqual(cache_by_name(payload)["local_store"]["path"], str(self.home / "store"))
+        self.assertEqual(payload["literal_tilde_dir"]["live_caches"], [])
+        self.assertTrue(leftover.exists())
+
+    def test_no_literal_tilde_is_reported_as_null(self) -> None:
+        self.assertIsNone(run_helper(self.buildroot)["literal_tilde_dir"])
+
+    def test_environment_variables_are_not_expanded_in_config(self) -> None:
+        set_global(self.buildroot, 'local_store_dir = "$HOME/store"', "pantsrc_files = []")
+        self.assertEqual(self.store_path(), str(self.buildroot / "$HOME" / "store"))
+
+    def test_environment_values_are_literal(self) -> None:
+        set_global(self.buildroot, "pantsrc_files = []")
+        for value in ("~/store", "$HOME/store", "%(homedir)s/store"):
+            with self.subTest(value):
+                self.assertEqual(self.store_path(PANTS_LOCAL_STORE_DIR=value), str(self.buildroot / value))
+
+    def test_default_pantsrc_in_home_is_read(self) -> None:
+        rc_path = write_pantsrc(self.buildroot, self.home / "named", self.home / "store")
+        self.assertIn(str(rc_path), run_helper(self.buildroot)["config_layers"])
+
+    def test_configured_tilde_pantsrc_is_ignored_and_disables_apply(self) -> None:
+        rc_path = write_pantsrc(self.buildroot, self.home / "named", self.home / "store")
+        set_global(self.buildroot, 'local_store_dir = "store"', 'pantsrc_files = ["~/.pants.rc"]')
+        store = self.buildroot / "store"
+        store.mkdir()
+        (store / "data").write_bytes(b"x")
+
+        payload = run_helper(self.buildroot, "--limit", "local_store=0", "--apply")
+        self.assertNotIn(str(rc_path), payload["config_layers"])
+        self.assertEqual(cache_by_name(payload)["local_store"]["path"], str(store))
+        self.assertFalse(payload["apply"])
+        self.assertTrue(store.exists())
+
+    def test_removing_the_tilde_spelling_does_not_disable_the_default_rc(self) -> None:
+        rc_path = write_pantsrc(self.buildroot, self.home / "named", self.home / "store")
+        set_global(self.buildroot, 'pantsrc_files.remove = ["~/.pants.rc"]')
+        self.assertIn(str(rc_path), run_helper(self.buildroot)["config_layers"])
+
+    def test_missing_config_file_disables_apply(self) -> None:
+        (self.home / "extra.toml").write_text("[GLOBAL]\n", encoding="utf-8")
+        payload = run_helper(
+            self.buildroot, "--apply", env={"PANTS_CONFIG_FILES": "+['~/extra.toml']"}
+        )
+        self.assertFalse(payload["config_trusted"])
+        self.assertFalse(payload["apply"])
 
 
 class ApplySafetyTest(unittest.TestCase):
@@ -750,7 +842,7 @@ class ApplySafetyTest(unittest.TestCase):
                 text.replace(
                     "[source]",
                     f'named_caches_dir = "{parent.as_posix()}"\n'
-                    'pantsrc_files = ["~/.pants.rc"]\n\n[source]',
+                    'pantsrc_files = ["%(homedir)s/.pants.rc"]\n\n[source]',
                 ),
                 encoding="utf-8",
             )

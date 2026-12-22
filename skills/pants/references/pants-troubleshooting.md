@@ -83,6 +83,48 @@ category -- `<named_caches_dir>/pex_root`, or a `PEX_ROOT` pointed inside it --
 is removed along with its parent when that category's limit is exceeded. Such an
 entry is reported with `inside_named_caches: true` and a note saying so.
 
+## Why A Python Test Reran
+
+A successful test result is reused only when the whole process matches: input
+files, arguments, and environment. Beyond the sources, these change the key of a
+Pytest run (checked on Pants 2.32):
+
+- **`PATH` of the caller.** `[pex].executable_search_paths` defaults to
+  `["<PATH>"]`, and Pants writes the expanded value into the script that starts
+  Pytest. Any difference, even an extra empty directory, is a miss, so terminals
+  and agents with their own shim directories do not share results. Fixed
+  directories such as `["/usr/bin", "/bin"]` in `pants.toml` avoid that; the
+  cost is that tests no longer find tools installed elsewhere.
+- **The interpreter's absolute path**, written into the same script.
+- **Passed-through variables**: `[subprocess-environment].env_vars` (by default
+  the locale and `SSL_CERT_*`) and `[test].extra_env_vars`.
+- **Coverage.** `--test-use-coverage` adds `--cov` arguments, so runs with and
+  without coverage never share results.
+
+To find the difference, keep the sandbox of both runs and compare them.
+`--force` is needed because a cached result creates no sandbox:
+
+```bash
+pants --keep-sandboxes=always test --force <test>    # once in each environment
+diff <sandbox-1>/pytest_runner.pex_pex_shim.sh <sandbox-2>/pytest_runner.pex_pex_shim.sh
+diff <sandbox-1>/__run.sh <sandbox-2>/__run.sh
+diff -rq <sandbox-1> <sandbox-2>
+```
+
+Many tests rerunning after one unrelated edit usually means a broad dependency.
+Pants infers a dependency on every non-empty ancestor `__init__.py`
+(`[python-infer].init_files`), so assets or docs listed in the `dependencies` of
+the package root's target reach every test below it:
+
+```bash
+pants dependencies --transitive <test>
+pants dependents --transitive <asset-target>
+```
+
+Moving the asset off the root target helps only the tests that do not also
+depend on it some other way, such as declaring the same bundle themselves. Count
+the dependent tests before and after.
+
 ## Resolve Cache Paths From Effective Config
 
 `pants.toml` is not authoritative on its own. Pants reads `pantsrc_files`
@@ -214,7 +256,11 @@ Two failure modes worth planning for:
   Python lockfiles.
 - `local_store_dir`: defaults to `$HOME/.cache/pants/lmdb_store`; this stores
   local process results. In CI, preserve it only when the invalidation key is
-  broad enough, or prefer remote caching for fine-grained reuse.
+  broad enough, or prefer remote caching for fine-grained reuse. For Python
+  tests, expect CI and developer machines to share remote results only with the
+  same `PATH` value and interpreter path, not just the same OS and Python
+  version; this follows from the key described in "Why A Python Test Reran" and
+  was not measured.
 - `pants_workdir`: defaults to `.pants.d/workdir` under the build root. It holds
   logs and temporary workdir state and is not the persistent cache.
 - `pants_distdir`: defaults to `dist/`. It holds package artifacts and is not a
@@ -223,6 +269,17 @@ Two failure modes worth planning for:
 For `named_caches_dir` and `local_store_dir`, absolute paths are used directly;
 relative paths are relative to the build root. In multi-repo work, global cache
 cleanup can disturb other active Pants projects.
+
+Pants does not expand `~` or `$VAR` in these options. `local_store_dir =
+"~/.cache/x"` creates a directory literally named `~` in the build root, one per
+worktree, and nothing is shared. In a config file write `%(homedir)s/.cache/x`;
+in a `PANTS_*` variable, where `%(...)s` is not substituted either, use an
+absolute path. A configured `pantsrc_files` has the same trap since Pants 2.25:
+a `~/...` entry is silently ignored, although the built-in default
+`~/.pants.rc` works. The cache helper reports the stray directory as
+`literal_tilde_dir`. Fix the option first, then remove the directory by its
+absolute path or as `'./~'`. Never pass a bare `~` to `rm`: the shell turns it
+into the home directory.
 
 When measuring a pex root, count each inode once. Summing file sizes without
 deduplicating hardlinks overstates it several-fold and makes size-based limits
