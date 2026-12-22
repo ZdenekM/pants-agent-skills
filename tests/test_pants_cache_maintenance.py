@@ -65,6 +65,7 @@ def run_helper(buildroot: Path, *args: str, env: dict[str, str] | None = None) -
     # the helper at directories outside the temporary --home.
     for key in ("PEX_ROOT", "XDG_CACHE_HOME", "LOCALAPPDATA", "SCIE_BASE"):
         child_env.pop(key, None)
+    child_env["HOME"] = str(home)
     child_env.update(env or {})
     completed = subprocess.run(
         [sys.executable, str(CACHE_HELPER), "--cwd", str(buildroot), "--home", str(home), *args],
@@ -73,6 +74,7 @@ def run_helper(buildroot: Path, *args: str, env: dict[str, str] | None = None) -
         stderr=subprocess.PIPE,
         check=True,
         env=child_env,
+        cwd=buildroot.parent,
     )
     return json.loads(completed.stdout)
 
@@ -882,10 +884,11 @@ class UnexpandedPathTest(unittest.TestCase):
                 self.assertTrue((self.home / "keep").exists())
 
     def test_launcher_cache_under_a_literal_tilde_is_reported(self) -> None:
-        launcher = self.buildroot / "~" / "nce"
-        launcher.mkdir(parents=True)
-        payload = run_helper(self.buildroot, env={"SCIE_BASE": str(launcher)})
-        self.assertEqual(payload["literal_tilde_dir"]["live_caches"], ["launcher"])
+        # SCIE_BASE expands "~"; XDG_CACHE_HOME does not.
+        cache_home = self.buildroot / "~" / "cache"
+        (cache_home / "nce").mkdir(parents=True)
+        payload = run_helper(self.buildroot, env={"XDG_CACHE_HOME": str(cache_home)})
+        self.assertIn("launcher", payload["literal_tilde_dir"]["live_caches"])
 
     @unittest.skipIf(os.name == "nt", "needs symlinks")
     def test_symlink_named_tilde_is_not_walked(self) -> None:
@@ -899,6 +902,299 @@ class UnexpandedPathTest(unittest.TestCase):
         )
         self.assertFalse(payload["config_trusted"])
         self.assertFalse(payload["apply"])
+
+
+class PantsParserFormsTest(unittest.TestCase):
+    """Config forms resolved as Pants 2.32.1's option parser resolves them, or refused."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # Resolved: macOS temporary directories lie behind a symlink.
+        self.buildroot = Path(tmp.name).resolve() / "repo"
+        self.buildroot.mkdir()
+        self.home = self.buildroot.parent / "home"
+        self.home.mkdir()
+
+    def write(self, name: str, *lines: str) -> None:
+        (self.buildroot / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def write_rc(self, name: str, store: str) -> None:
+        self.write(name, "[GLOBAL]", f'local_store_dir = "{store}"')
+
+    def assert_store(self, expected: str, **env: str) -> None:
+        payload = run_helper(self.buildroot, env=env)
+        self.assertEqual(
+            cache_by_name(payload)["local_store"]["path"], str(self.buildroot / expected), payload["warnings"]
+        )
+        self.assertTrue(payload["config_trusted"], payload["warnings"])
+
+    def assert_refused(self, *kept: str, **env: str) -> None:
+        """--apply with a zero limit on every cache is refused and deletes nothing."""
+        limits = [arg for name in ("local_store", "named_caches", "launcher") for arg in ("--limit", f"{name}=0")]
+        for name in kept:
+            (self.buildroot / name).mkdir(parents=True, exist_ok=True)
+            (self.buildroot / name / "data").write_bytes(b"x")
+        payload = run_helper(self.buildroot, *limits, env=env)
+        self.assertFalse(payload["config_trusted"], payload["warnings"])
+        # Before --apply: were the refusal broken, only this fixture could be hit.
+        for cache in cache_by_name(payload).values():
+            self.assertTrue(Path(str(cache["path"])).is_relative_to(self.buildroot.parent), cache)
+            self.assertNotEqual(cache["action"], "would_delete")
+        payload = run_helper(self.buildroot, *limits, "--apply", env=env)
+        self.assertFalse(payload["apply"])
+        for name in kept:
+            self.assertTrue((self.buildroot / name / "data").exists(), name)
+
+    def test_list_strings_in_the_environment(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"', 'pantsrc_files = ["a.rc"]')
+        self.write_rc("a.rc", "a")
+        self.write_rc("b.rc", "b")
+        self.write_rc("+b.rc", "plus")
+        for value, expected in (
+            ("b.rc", "b"),  # bare text appends
+            ("missing.rc", "a"),
+            ("+b.rc", "plus"),  # without brackets "+" is part of the name
+            ("['missing.rc']", "toml"),  # brackets replace
+            ("('b.rc',)", "b"),
+            ("+('b.rc',)", "b"),
+            ("+ ['b.rc']", "a"),  # a space after the sign: one literal name
+            ("[]", "toml"),
+            ("+['b.rc']", "b"),
+            (' +["b.rc"] ', "b"),
+            ("-['a.rc']", "toml"),
+            ("-['b.rc'],+['b.rc']", "a"),  # removals win whatever the order
+            ("+['b.rc'], -['a.rc']", "b"),
+            ("", "a"),  # one empty name, which never exists
+        ):
+            with self.subTest(value):
+                self.assert_store(expected, PANTS_PANTSRC_FILES=value)
+
+    def test_unreadable_list_strings_are_refused(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"')
+        for value in ("[b.rc]", " b.rc", "+['b.rc'],", "+['b.rc'] x", "['b\\x2erc']", "a\\tb", "@list.txt", "@@b.rc"):
+            with self.subTest(value):
+                self.assert_refused("toml", PANTS_PANTSRC_FILES=value)
+
+    def test_bare_config_file_in_the_environment_is_added(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"', 'named_caches_dir = "named"')
+        self.write_rc("ci.toml", "ci")
+        for name in ("PANTS_CONFIG_FILES", "PANTS_PANTS_CONFIG_FILES", "PANTS_GLOBAL_PANTS_CONFIG_FILES"):
+            with self.subTest(name):
+                self.assert_store("ci", **{name: "ci.toml"})
+                payload = run_helper(self.buildroot, env={name: "ci.toml"})
+                self.assertEqual(
+                    cache_by_name(payload)["named_caches"]["path"], str(self.buildroot / "named")
+                )
+        # The default entry is an absolute path, and removal compares spellings.
+        self.assert_store("ci", PANTS_CONFIG_FILES="+['ci.toml'],-['pants.toml']")
+        payload = run_helper(self.buildroot, env={"PANTS_CONFIG_FILES": "+['ci.toml'],-['pants.toml']"})
+        self.assertIn(str(self.buildroot / "pants.toml"), payload["config_layers"])
+        env = {"PANTS_CONFIG_FILES": f"+['ci.toml'],-['{self.buildroot / 'pants.toml'}']"}
+        payload = run_helper(self.buildroot, env=env)
+        self.assertNotIn(str(self.buildroot / "pants.toml"), payload["config_layers"])
+        # Pants fails on an empty file name.
+        self.assert_refused("toml", PANTS_CONFIG_FILES="")
+
+    def test_long_environment_names_win(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"')
+        self.write_rc(".pants.rc", "rc")
+        self.assert_store("long", PANTS_GLOBAL_LOCAL_STORE_DIR="long", PANTS_LOCAL_STORE_DIR="short")
+        self.assert_store("toml", PANTS_GLOBAL_PANTSRC="false", PANTS_PANTSRC="true")
+        self.assert_store("toml", PANTS_GLOBAL_PANTSRC_FILES="[]", PANTS_PANTSRC_FILES="+['.pants.rc']")
+        payload = run_helper(self.buildroot, env={"PANTS_GLOBAL_NAMED_CACHES_DIR": "n"})
+        named = cache_by_name(payload)["named_caches"]
+        self.assertEqual(named["path"], str(self.buildroot / "n"))
+        self.assertEqual(named["source"], "env:PANTS_GLOBAL_NAMED_CACHES_DIR")
+
+    def test_empty_cache_option_is_the_build_root_and_never_deleted(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"')
+        for env in ({"PANTS_LOCAL_STORE_DIR": ""}, {"PANTS_GLOBAL_LOCAL_STORE_DIR": "", "PANTS_LOCAL_STORE_DIR": "x"}):
+            with self.subTest(env):
+                payload = run_helper(self.buildroot, "--limit", "local_store=0", "--apply", env=env)
+                self.assertEqual(cache_by_name(payload)["local_store"]["path"], str(self.buildroot))
+                self.assertFalse(payload["apply"])
+                self.assertTrue((self.buildroot / "pants.toml").exists())
+
+    def test_list_strings_and_edits_in_config_files(self) -> None:
+        self.write_rc("a.rc", "a")
+        self.write_rc("b.rc", "b")
+        self.write_rc(".pants.rc", "default")
+        for lines, expected in (
+            (["pantsrc_files = \"+['a.rc']\""], "a"),
+            (["pantsrc_files = \"['a.rc']\""], "a"),
+            (['pantsrc_files = "a.rc"'], "a"),
+            (['pantsrc_files = { add = ["a.rc", "b.rc"], remove = ["b.rc"] }'], "a"),
+        ):
+            with self.subTest(lines):
+                self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"', *lines)
+                self.assert_store(expected)
+
+    def test_list_edits_accumulate_over_config_files(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"', 'pantsrc_files.add = ["a.rc"]')
+        self.write("ci.toml", "[GLOBAL]", 'pantsrc_files.remove = [".pants.rc"]')
+        self.write_rc("a.rc", "a")
+        self.write_rc(".pants.rc", "default")
+        self.assert_store("a", PANTS_CONFIG_FILES="ci.toml")
+        payload = run_helper(self.buildroot, env={"PANTS_CONFIG_FILES": "ci.toml"})
+        self.assertNotIn(str(self.buildroot / ".pants.rc"), payload["config_layers"])
+        # A removal in a file also beats an addition in the environment.
+        self.assert_store("a", PANTS_CONFIG_FILES="ci.toml", PANTS_PANTSRC_FILES=".pants.rc")
+
+    def test_default_section_supplies_options_and_placeholders(self) -> None:
+        for lines, expected in (
+            (["[DEFAULT]", 'local_store_dir = "d"'], "d"),
+            (["[DEFAULT]", 'local_store_dir = "d"', "[GLOBAL]", 'local_store_dir = "g"'], "g"),
+            (["[DEFAULT]", 'base = "%(buildroot)s/b"', "[GLOBAL]", 'local_store_dir = "%(base)s/s"'], "b/s"),
+            (["[GLOBAL]", 'base = "b"', 'local_store_dir = "%(base)s/s"'], "b/s"),
+            (["[DEFAULT]", 'base = "d"', "[GLOBAL]", 'base = "g"', 'local_store_dir = "%(base)s/s"'], "g/s"),
+            # A [DEFAULT] option sees only the [DEFAULT] names.
+            (["[DEFAULT]", 'base = "d"', 'local_store_dir = "%(base)s/s"', "[GLOBAL]", 'base = "g"'], "d/s"),
+            (["[DEFAULT]", 'homedir = "h"', "[GLOBAL]", 'local_store_dir = "%(homedir)s/s"'], "h/s"),
+            (["[GLOBAL]", 'local_store_dir = "%(env.OUTER)s/s"'], "inner/s"),
+        ):
+            with self.subTest(lines):
+                self.write("pants.toml", *lines)
+                self.assert_store(expected, OUTER="%(env.INNER)s", INNER="inner")
+
+    def test_default_section_list_comes_before_the_global_one(self) -> None:
+        self.write(
+            "pants.toml", "[DEFAULT]", 'pantsrc_files = ["a.rc"]', "[GLOBAL]", 'pantsrc_files.add = ["b.rc"]'
+        )
+        self.write_rc("a.rc", "a")
+        self.assert_store("a")
+        self.write_rc("b.rc", "b")
+        self.assert_store("b")
+
+    def test_config_values_pants_rejects_or_the_helper_cannot_read_are_refused(self) -> None:
+        for lines in (
+            ['local_store_dir = "@where.txt"'],
+            ['local_store_dir = "@@literal"'],
+            ["local_store_dir = 5"],
+            ['local_store_dir = { add = "x" }'],
+            ['local_store_dir = "%(user)s"'],
+            ['local_store_dir = "%(local_store_dir)s/x"'],
+            ['local_store_dir = "%(number)s"', "number = 5"],
+            ['pantsrc_files = "@files.txt"'],
+            ['pantsrc_files.append = ["x"]'],
+            ["pantsrc_files = [1]"],
+            ["pantsrc_files.add = 'x'"],
+            ["pantsrc_files = {}"],
+            ['pantsrc = "no"'],
+            ["pantsrc = 0"],
+        ):
+            with self.subTest(lines):
+                self.write("pants.toml", "[GLOBAL]", 'named_caches_dir = "named"', *lines)
+                self.assert_refused("named", "x")
+        for lines in (
+            ["[DEFAULT]", 'local_store_dir = "@where.txt"'],
+            ["[DEFAULT]", 'at = "@"', "[GLOBAL]", 'local_store_dir = "%(at)swhere.txt"'],
+            # Pants rejects the whole file, wherever the undefined name is.
+            ["[DEFAULT]", 'unused = "%(missing)s"'],
+            ["[test]", 'args = ["%(missing)s"]'],
+        ):
+            with self.subTest(lines):
+                self.write("pants.toml", *lines)
+                self.assert_refused("x")
+
+    def test_builtin_placeholders_outside_the_cache_options_are_fine(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "s"', "[test]", 'x = "%(user)s %(pants_workdir)s"')
+        self.assert_store("s")
+
+    def test_launcher_files_that_may_move_a_cache_are_refused(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"')
+        parent = self.buildroot.parent
+        for path, text in (
+            (self.buildroot / ".pants.bootstrap", "export PANTS_LOCAL_STORE_DIR=/elsewhere"),
+            (self.buildroot / ".pants.bootstrap", "export PANTS_CONFIG_FILES=pants.ci.toml"),
+            (self.buildroot / ".env", "XDG_CACHE_HOME=/elsewhere"),
+            (parent / ".env", "PANTS_GLOBAL_NAMED_CACHES_DIR=/elsewhere"),
+        ):
+            with self.subTest(text):
+                path.write_text(text + "\n", encoding="utf-8")
+                self.assert_refused("toml")
+                path.unlink()
+        (self.buildroot / ".env").write_text("TOKEN=secret\nMY_PANTS_LOCAL_STORE_DIRS=x\n", encoding="utf-8")
+        self.assert_store("toml")
+        # Pants' launcher stops at the nearest file.
+        (parent / ".env").write_text("SCIE_BASE=/elsewhere\n", encoding="utf-8")
+        self.assert_store("toml")
+
+    def test_an_uncertain_report_does_not_call_a_cache_unused(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "old"')
+        (self.buildroot / "old").mkdir()
+        neither = "Pants neither reads nor writes them"
+        for env, stated in (({}, True), ({"PANTS_NAMED_CACHES_DIR": "@where.txt"}, False)):
+            with self.subTest(env):
+                payload = run_helper(self.buildroot, env={"PANTS_LOCAL_STORE_DIR": "new", **env})
+                self.assertIn(str(self.buildroot / "old"), shadowed_paths(payload))
+                self.assertEqual(any(neither in item for item in payload["warnings"]), stated)
+
+    def test_an_overridden_build_root_is_not_a_shadowed_cache(self) -> None:
+        for value in ("", ".", ".."):
+            with self.subTest(value):
+                self.write("pants.toml", "[GLOBAL]", f'local_store_dir = "{value}"')
+                payload = run_helper(self.buildroot, env={"PANTS_LOCAL_STORE_DIR": "new"})
+                self.assertEqual(shadowed_paths(payload), set())
+
+    def test_environment_values_pants_rejects_or_the_helper_cannot_read_are_refused(self) -> None:
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"')
+        for env in (
+            {"PANTS_LOCAL_STORE_DIR": "@where.txt"},
+            {"PANTS_NAMED_CACHES_DIR": "@?missing.txt"},
+            {"PANTS_PANTSRC": "0"},
+            {"PANTS_PANTSRC": ""},
+            {"PANTS_CONFIG_FILES": "@files.txt"},
+            {"SCIE_BASE": "{scie.env.HOME}/nce"},
+        ):
+            with self.subTest(env):
+                self.assert_refused("toml", **env)
+
+    def test_string_pantsrc_disables_rc_files(self) -> None:
+        self.write_rc(".pants.rc", "rc")
+        self.write("pants.toml", "[GLOBAL]", 'local_store_dir = "toml"', 'pantsrc = "False"')
+        self.assert_store("toml")
+
+
+class DefaultCacheLocationTest(unittest.TestCase):
+    """Only the launcher and pex follow the OS cache directory; Pants itself never does."""
+
+    def paths(self, platform: str, **env: str) -> dict[str, str]:
+        helper = load_cache_helper()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "repo").mkdir()
+            (root / "home").mkdir()
+            (root / "repo" / "pants.toml").write_text("[GLOBAL]\npantsrc_files = []\n", encoding="utf-8")
+            env = {key: value.replace("$ROOT", str(root)) for key, value in env.items()}
+            with mock.patch.object(helper.sys, "platform", platform), mock.patch.dict(os.environ, env, clear=True):
+                payload, _ = helper.build_report(root / "repo", root / "home", {}, False)
+                pex = str(helper.user_pex_roots(root / "home")[0])
+            paths = {name: str(cache["path"]) for name, cache in cache_by_name(payload).items()}
+            return {name: path.replace(str(root), "$ROOT") for name, path in (paths | {"pex": pex}).items()}
+
+    def test_macos(self) -> None:
+        self.assertEqual(
+            self.paths("darwin"),
+            {
+                "launcher": "$ROOT/home/Library/Caches/nce",
+                "named_caches": "$ROOT/home/.cache/pants/named_caches",
+                "local_store": "$ROOT/home/.cache/pants/lmdb_store",
+                "pex": "$ROOT/home/Library/Caches/pex",
+            },
+        )
+        moved = self.paths("darwin", XDG_CACHE_HOME="$ROOT/xdg")
+        self.assertEqual(moved["local_store"], "$ROOT/xdg/pants/lmdb_store")
+        self.assertEqual(moved["launcher"], "$ROOT/home/Library/Caches/nce")
+
+    def test_relative_xdg_cache_home_moves_only_pants(self) -> None:
+        paths = self.paths("linux", XDG_CACHE_HOME="xdg")
+        self.assertEqual(paths["local_store"], "$ROOT/repo/xdg/pants/lmdb_store")
+        self.assertEqual(paths["launcher"], "$ROOT/home/.cache/nce")
+
+    def test_scie_base_expands_a_tilde_component(self) -> None:
+        self.assertEqual(self.paths("linux", SCIE_BASE="~/scie")["launcher"], "$ROOT/home/scie")
+        self.assertEqual(self.paths("linux", SCIE_BASE="$ROOT/x/~/scie")["launcher"], "$ROOT/home/scie")
 
 
 class ApplySafetyTest(unittest.TestCase):

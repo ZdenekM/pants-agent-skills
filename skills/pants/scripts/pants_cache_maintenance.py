@@ -4,8 +4,10 @@
 The default mode is read-only. Deletion only happens with --apply and an
 explicit --limit for the cache category that is over the limit.
 
-Cache locations are resolved the way Pants resolves them: `pants.toml`, then
-any `pantsrc_files` that exist, then `PANTS_*` environment variables. A repo's
+Cache locations are resolved the way Pants resolves them for a run from the
+build root: `pants.toml`, then any `pantsrc_files` that exist, then `PANTS_*`
+environment variables. A form this helper does not read, or Pants rejects, is
+reported and disables --apply; command-line flags are not seen. A repo's
 `pants.toml` is therefore not authoritative on its own -- a machine-level rc
 file can redirect the cache elsewhere and leave the directory named in
 `pants.toml` behind as dead weight. Those shadowed directories are reported
@@ -34,24 +36,35 @@ import sys
 import tempfile
 from typing import Any
 
-from pants_repo_probe import _list_option, find_buildroot, load_toml
+from pants_repo_probe import find_buildroot, load_toml
 
 
 CACHE_NAMES = ("launcher", "named_caches", "local_store")
 BYTES_PER_MB = 1024 * 1024
 
-ENV_PLACEHOLDER = re.compile(r"%\(env\.([A-Za-z_][A-Za-z0-9_]*)\)s")
-
-# Environment overrides take precedence over every config file.
-ENV_OVERRIDES = {
-    "named_caches": "PANTS_NAMED_CACHES_DIR",
-    "local_store": "PANTS_LOCAL_STORE_DIR",
-}
+# The placeholder and list syntax of Pants' option parser (src/rust/options/src/
+# {config,parse}.rs), without the backslash escapes: a value using them is refused.
+PLACEHOLDER = re.compile(r"%\(([a-zA-Z0-9_.]+)\)s")
+# Names Pants defines and this helper does not.
+UNSUPPORTED_PLACEHOLDERS = {"user", "pants_workdir", "pants_distdir"}
+_WS = r"[ \t\r\n]*"
+_STRING = r"""(?:"[^"\\]*"|'[^'\\]*')"""
+_STRINGS = rf"{_WS}(?:{_STRING}{_WS}(?:,{_WS}{_STRING}{_WS})*(?:,{_WS})?)?"
+_LIST = rf"{_WS}(?:\[{_STRINGS}\]|\({_STRINGS}\)){_WS}"
+LIST_REPLACE = re.compile(_LIST)
+LIST_EDIT = re.compile(rf"{_WS}([+-])({_LIST})")
 
 CONFIG_KEYS = {
     "named_caches": "named_caches_dir",
     "local_store": "local_store_dir",
 }
+CONFIG_OPTIONS = (*CONFIG_KEYS.values(), "pantsrc", "pantsrc_files")
+
+# Environment variables that decide where a cache is.
+CACHE_VARIABLE = re.compile(
+    r"\b(?:PANTS_(?:GLOBAL_)?(?:LOCAL_STORE_DIR|NAMED_CACHES_DIR|PANTSRC(?:_FILES)?|(?:PANTS_)?CONFIG_FILES)"
+    r"|XDG_CACHE_HOME|SCIE_BASE)\b"
+)
 
 # Pex roots are version-sharded: `unzipped_pexes/<v>` and `venvs/<v>` hold the
 # root entries, while the bootstraps and user code they point at live in
@@ -66,13 +79,17 @@ PEX3_TIMEOUT_SECONDS = 120
 STAGING_PATHS_REPORTED = 20
 
 
-def platform_cache_dir(home: Path) -> Path:
-    """The OS cache directory, resolved the way Pants' engine resolves it.
+def pants_cache_dir(buildroot: Path, home: Path) -> Path:
+    """Where Pants keeps its caches by default: the same rule on every OS.
 
-    Pants has no Python-side reference to XDG_CACHE_HOME, but its native engine
-    honors it on Linux -- verified against a live Pants: with XDG_CACHE_HOME
-    set, `help-advanced global` reports the defaults under that directory.
+    `default_cache_path` in Pants' Rust `fs` crate; no "~" expansion, and a
+    relative value is relative to the build root.
     """
+    return buildroot / (os.environ.get("XDG_CACHE_HOME") or home / ".cache") / "pants"
+
+
+def platform_cache_dir(home: Path) -> Path:
+    """The OS cache directory, which the launcher and pex use, but Pants does not."""
     if sys.platform == "darwin":
         return home / "Library" / "Caches"
     if os.name == "nt":
@@ -84,12 +101,19 @@ def platform_cache_dir(home: Path) -> Path:
     return home / ".cache"
 
 
-def default_launcher_cache(home: Path) -> Path:
+def default_launcher_cache(buildroot: Path, home: Path, problems: list[str]) -> Path:
     # The scie launcher stores its bootstraps under SCIE_BASE when set.
     scie_base = os.environ.get("SCIE_BASE")
-    if scie_base and scie_base.strip():
-        return Path(scie_base)
-    return platform_cache_dir(home) / "nce"
+    if scie_base is None:
+        return platform_cache_dir(home) / "nce"
+    if "{" in scie_base:
+        problems.append("SCIE_BASE holds a {...} placeholder, which this helper does not expand.")
+    # It replaces a "~" component, wherever it stands, with the home directory.
+    parts = Path(scie_base).parts
+    if "~" in parts:
+        last = len(parts) - 1 - parts[::-1].index("~")
+        return home.joinpath(*parts[last + 1 :])
+    return buildroot / scie_base
 
 
 def user_pex_roots(home: Path) -> list[Path]:
@@ -135,31 +159,30 @@ def expand_pex_root(value: str, home: Path) -> Path:
     return home / expand_tilde(os.path.expandvars(value), home)
 
 
-def interpolate(value: Any, buildroot: Path, home: Path) -> Any:
-    """Substitute the `%(...)s` placeholders Pants supports in config files.
+def interpolate(value: Any, replacements: dict[str, str]) -> Any:
+    """Substitute `%(name)s` placeholders as Pants does in config files.
 
     Config files only: Pants takes `PANTS_*` environment values literally. It
-    expands neither "~" nor "$VAR" in either place.
+    expands neither "~" nor "$VAR" in either place. An unknown name, which Pants
+    rejects, keeps its placeholder, so that deletion is refused.
     """
     if isinstance(value, dict):
-        return {key: interpolate(item, buildroot, home) for key, item in value.items()}
+        return {key: interpolate(item, replacements) for key, item in value.items()}
     if isinstance(value, list):
-        return [interpolate(item, buildroot, home) for item in value]
+        return [interpolate(item, replacements) for item in value]
     if not isinstance(value, str):
         return value
-    value = value.replace("%(homedir)s", str(home)).replace("%(buildroot)s", str(buildroot))
-    # Pants rejects an unset variable. Keep the placeholder, so deletion is refused.
-    return ENV_PLACEHOLDER.sub(lambda match: os.environ.get(match.group(1), match.group(0)), value)
+    # A replacement may hold placeholders itself. The bounds stop a cycle.
+    for _ in range(20):
+        expanded = PLACEHOLDER.sub(lambda match: replacements.get(match.group(1), match.group(0)), value)
+        if expanded == value or len(expanded) > 10_000:
+            break
+        value = expanded
+    return value
 
 
-def has_unresolved_interpolation(path: Path) -> bool:
-    """True when a `%(...)s` placeholder survived expansion.
-
-    Pants supports `[DEFAULT]` substitutions this helper does not implement.
-    Treating such a value as a real directory would invent a path and, worse,
-    make the genuinely live cache look abandoned.
-    """
-    return "%(" in str(path)
+def _placeholders(value: Any) -> list[str]:
+    return PLACEHOLDER.findall(json.dumps(value, default=str))
 
 
 def _within(inner: str, outer: str) -> bool:
@@ -175,112 +198,211 @@ def _real(path: Path) -> str:
     return os.path.realpath(str(path))
 
 
-def _global_scope(config: dict[str, Any]) -> dict[str, Any]:
-    scope = config.get("GLOBAL", {})
-    return scope if isinstance(scope, dict) else {}
+def env_option(name: str) -> tuple[str, str] | None:
+    """The environment variable that sets a global option, and its value.
 
-
-def _parse_env_list(raw: str, current: list[str]) -> list[str]:
-    """Parse a Pants list option supplied through the environment.
-
-    A leading "+" is Pants' append syntax: it extends the existing value rather
-    than replacing it. Reading it as a replacement drops rc files that redirect
-    the cache, which would point deletion at the wrong directory.
+    The first name present wins, even when its value is empty.
     """
-    text = raw.strip()
-    append = text.startswith("+")
-    if append:
-        text = text[1:].strip()
-    if text.startswith("[") and text.endswith("]"):
-        text = text[1:-1]
-    items = [item.strip().strip("'\"") for item in re.split(r"[,\n]+", text)]
-    parsed = [item for item in items if item]
-    return current + parsed if append else parsed
+    upper = name.upper()
+    names = [f"PANTS_GLOBAL_{upper}", f"PANTS_{upper}"]
+    if upper.startswith("PANTS_"):
+        names.append(upper)
+    return next(((env_name, os.environ[env_name]) for env_name in names if env_name in os.environ), None)
 
 
-def _apply_list_ops(raw: Any, current: list[str]) -> list[str]:
-    """Resolve a TOML list option that may use Pants' add/remove dict form."""
-    if isinstance(raw, dict):
-        result = list(current)
-        result.extend(_list_option(raw))
-        for item in _list_option(raw.get("remove")):
-            while item in result:
-                result.remove(item)
-        return result
-    return _list_option(raw)
+ListEdit = tuple[str, list[str]]  # ("replace" | "add" | "remove", items)
 
 
-def config_layers(
-    buildroot: Path, home: Path, warnings: list[str]
-) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
+def parse_list_edits(value: Any) -> list[ListEdit] | None:
+    """The edits a list option value stands for; None when Pants or this helper cannot read it."""
+    if isinstance(value, str):
+        if value.startswith("@") or "\\" in value:
+            return None
+        if not re.match(r"[ \t\r\n]|[+-]?[\[(]", value):
+            return [("add", [value])]  # no list syntax: one literal item, "+x" included
+        if LIST_REPLACE.fullmatch(value):
+            return [("replace", _quoted_strings(value))]
+        edits: list[ListEdit] = []
+        position = 0
+        while match := LIST_EDIT.match(value, position):
+            edits.append(("add" if match.group(1) == "+" else "remove", _quoted_strings(match.group(2))))
+            position = match.end()
+            if position == len(value):
+                return edits
+            if value[position] != ",":
+                return None
+            position += 1
+        return None
+    if isinstance(value, dict):
+        if not value or not set(value) <= {"add", "remove"}:
+            return None
+        edits = [(action, value[action]) for action in ("add", "remove") if action in value]
+    else:
+        edits = [("replace", value)]
+    for _, items in edits:
+        if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+            return None
+    return edits
+
+
+def _quoted_strings(text: str) -> list[str]:
+    return [item[1:-1] for item in re.findall(_STRING, text)]
+
+
+def apply_list_edits(default: list[str], edits: list[ListEdit]) -> list[str]:
+    """Edits accumulate over every source; after the last replacement, removals win over additions."""
+    result = list(default)
+    removed: set[str] = set()
+    for action, items in edits:
+        if action == "replace":
+            result, removed = list(items), set()
+        elif action == "add":
+            result.extend(items)
+        else:
+            removed.update(items)
+    return [item for item in result if item not in removed]
+
+
+def read_config(path: Path, buildroot: Path, home: Path, problems: list[str]) -> dict[str, Any]:
+    """The options of one config file this helper needs, with placeholders substituted.
+
+    `pantsrc_files` is a list of edits. Anything Pants would reject, or this
+    helper cannot read, is a problem and is left out.
+    """
+    parsed = load_toml(path, problems)
+    # A string of the same section, or else of [DEFAULT], can be used as a placeholder.
+    builtins = {f"env.{name}": value for name, value in os.environ.items()}
+    builtins.update(buildroot=str(buildroot), homedir=str(home))
+    sections: dict[str, dict[str, Any]] = {}
+    unknown: set[str] = set()
+    for name, section in {"DEFAULT": {}, "GLOBAL": {}, **parsed}.items():
+        if not isinstance(section, dict):
+            problems.append(f"{path}: {name} is not a table. Pants rejects it.")
+            section = {}
+        replacements = dict(builtins)
+        for source in (parsed.get("DEFAULT"), section):
+            if isinstance(source, dict):
+                replacements.update({key: value for key, value in source.items() if isinstance(value, str)})
+        sections[name] = interpolate(section, replacements)
+        unknown.update(_placeholders(sections[name]))
+    # Pants rejects the whole file over one unknown name, wherever it is used.
+    unset = sorted(name[4:] for name in unknown if name.startswith("env."))
+    if unset:
+        problems.append(f"{path} uses unset environment variables: {', '.join(unset)}. Pants rejects it.")
+    undefined = sorted(name for name in unknown - UNSUPPORTED_PLACEHOLDERS if not name.startswith("env."))
+    if undefined:
+        problems.append(f"{path} uses undefined or circular placeholders: {', '.join(undefined)}. Pants rejects it.")
+    used: list[dict[str, Any]] = []
+    for name in ("DEFAULT", "GLOBAL"):
+        used.append({key: sections[name][key] for key in CONFIG_OPTIONS if key in sections[name]})
+        unresolved = [key for key, value in used[-1].items() if _placeholders(value)]
+        for key in unresolved:
+            problems.append(f"{path}: unsupported config interpolation (a %(...)s placeholder) in {key}.")
+            del used[-1][key]
+
+    options = {}
+
+    def unreadable(key: str) -> None:
+        problems.append(f"{path}: {key} has a value that Pants rejects or this helper cannot read.")
+
+    scalars = {**used[0], **used[1]}
+    for key in CONFIG_KEYS.values():
+        if key in scalars:
+            if is_plain_string(scalars[key]):
+                options[key] = scalars[key]
+            else:
+                unreadable(key)
+    if "pantsrc" in scalars:
+        options["pantsrc"] = parse_bool(scalars["pantsrc"])
+        if options["pantsrc"] is None:
+            unreadable("pantsrc")
+    options["pantsrc_files"] = []
+    for section in used:
+        if "pantsrc_files" in section:
+            edits = parse_list_edits(section["pantsrc_files"])
+            if edits is None:
+                unreadable("pantsrc_files")
+            options["pantsrc_files"] += edits or []
+    return options
+
+
+def check_launcher_files(buildroot: Path, problems: list[str]) -> None:
+    """Refuse when a file the launcher loads into the environment may move a cache.
+
+    The launcher sources `.pants.bootstrap` and loads the nearest `.env`. Neither
+    is run or quoted here: naming a variable that decides a cache path is enough.
+    """
+    dotenv = next((path for folder in (buildroot, *buildroot.parents) if _exists(path := folder / ".env")), None)
+    for path in (buildroot / ".pants.bootstrap", dotenv):
+        if path is None or not _exists(path):
+            continue
+        try:
+            found = sorted(set(CACHE_VARIABLE.findall(path.read_text(encoding="utf-8", errors="replace"))))
+        except OSError as exc:
+            problems.append(f"Could not read {path}, which the Pants launcher loads: {exc}")
+            continue
+        if found:
+            problems.append(
+                f"{path} mentions {', '.join(found)}. The Pants launcher loads that file, this helper does not. "
+                "Rerun with those variables set as the file sets them to see the real paths."
+            )
+
+
+def is_plain_string(value: Any) -> bool:
+    """False also for "@file", which makes Pants read the value from a file."""
+    return isinstance(value, str) and not value.startswith("@")
+
+
+def parse_bool(value: Any) -> bool | None:
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.lower())
+    return value if isinstance(value, bool) else None
+
+
+def config_layers(buildroot: Path, home: Path, problems: list[str]) -> list[tuple[str, dict[str, Any]]]:
     """Config sources in Pants precedence order, lowest first.
 
-    The second element is False when a config file could not be read or parsed.
-    Resolution then silently falls back to defaults, so deletion must be
-    refused rather than aimed at a directory we only guessed at.
+    Whatever makes the result uncertain is added to `problems`: resolution then
+    falls back to a guess, so deletion must be refused.
     """
-    config_problems: list[str] = []
 
-    def read(path: Path) -> dict[str, Any]:
-        local: list[str] = []
-        parsed = load_toml(path, local)
-        warnings.extend(local)
-        config_problems.extend(local)
-        # Pants rejects the whole file over one unset variable. Check here, before a
-        # list edit or an override can hide the placeholder.
-        text = json.dumps(parsed, default=str)
-        unset = sorted({name for name in ENV_PLACEHOLDER.findall(text) if name not in os.environ})
-        if unset:
-            problem(f"{path} uses unset environment variables: {', '.join(unset)}. Pants rejects it.")
-        scope = _global_scope(parsed)
-        rc_text = json.dumps(interpolate(scope.get("pantsrc_files"), buildroot, home), default=str)
-        if "%(" in ENV_PLACEHOLDER.sub("", rc_text):
-            problem(f"{path} uses a placeholder this helper does not support in pantsrc_files.")
-        return scope
+    def env_list_edits(name: str) -> list[ListEdit]:
+        found = env_option(name)
+        edits = parse_list_edits(found[1]) if found else []
+        if edits is None:
+            problems.append(f"{found[0]} has a value that Pants rejects or this helper cannot read.")
+        return edits or []
 
-    def problem(message: str) -> None:
-        warnings.append(message)
-        config_problems.append(message)
-
-    default_config = buildroot / "pants.toml"
-    env_config = os.environ.get("PANTS_CONFIG_FILES")
-    if env_config is not None and env_config.strip():
-        config_files = _parse_env_list(env_config, ["pants.toml"])
-    else:
-        config_files = ["pants.toml"]
-
+    default_config = str(buildroot / "pants.toml")
     layers: list[tuple[str, dict[str, Any]]] = []
-    base: dict[str, Any] = {}
-    for raw_config in config_files:
+    for raw_config in apply_list_edits([default_config], env_list_edits("pants_config_files")):
         config_path = buildroot / raw_config
         if _exists(config_path) is False:
-            problem(f"PANTS_CONFIG_FILES names {raw_config}, which does not exist (\"~\" is not expanded).")
+            problems.append(
+                f"PANTS_CONFIG_FILES names {raw_config}, which does not exist (\"~\" is not expanded)."
+            )
             continue
-        scope = read(config_path)
-        layers.append((str(config_path), scope))
-        base = {**base, **scope}
+        layers.append((str(config_path), read_config(config_path, buildroot, home, problems)))
+
+    enabled = True
+    rc_edits: list[ListEdit] = []
+    for _, options in layers:
+        enabled = options.get("pantsrc", enabled)
+        rc_edits += options["pantsrc_files"]
     if not layers:
-        layers = [(str(default_config), {})]
-
-    env_pantsrc = os.environ.get("PANTS_PANTSRC")
-    if env_pantsrc is not None and env_pantsrc.strip():
-        enabled = env_pantsrc.strip().lower() not in ("false", "0", "no", "off")
-    else:
-        enabled = base.get("pantsrc", True) is not False
-    if not enabled:
-        return layers, not config_problems
-
-    env_files = os.environ.get("PANTS_PANTSRC_FILES")
+        layers = [(default_config, {})]
+    env_pantsrc = env_option("pantsrc")
+    if env_pantsrc:
+        enabled = parse_bool(env_pantsrc[1])
+        if enabled is None:
+            problems.append(f"{env_pantsrc[0]} is neither true nor false. Pants rejects it.")
+    rc_edits += env_list_edits("pantsrc_files")
+    if enabled is False:
+        return layers
 
     def existing_rc_files(home_rc: str, expand: bool) -> list[Path]:
-        files = ["/etc/pantsrc", home_rc, ".pants.rc"]  # the default; later files win
-        if "pantsrc_files" in base:
-            # An explicit empty list disables rc files; `.add`/`.remove` adjust the
-            # defaults rather than replacing them.
-            files = _apply_list_ops(interpolate(base["pantsrc_files"], buildroot, home), files)
-        if env_files is not None and env_files.strip():
-            files = _parse_env_list(env_files, files)
-        paths = [buildroot / (expand_tilde(raw, home) if expand else raw) for raw in files]
+        files = apply_list_edits(["/etc/pantsrc", home_rc, ".pants.rc"], rc_edits)  # later files win
+        paths = [buildroot / (expand_tilde(raw, home) if expand else raw) for raw in files if raw]
         # Of a repeated file only the last position matters.
         return [
             path for index, path in enumerate(paths)
@@ -291,14 +413,14 @@ def config_layers(
     # apply, and never in a configured entry; older versions expanded the final list.
     rc_paths = existing_rc_files(str(home / ".pants.rc"), expand=False)
     if rc_paths != existing_rc_files("~/.pants.rc", expand=True):
-        problem(
+        problems.append(
             "Which pantsrc_files apply depends on the Pants version: 2.25 and newer do not expand \"~\" "
             "in a configured entry, older ones do. This report assumes 2.25 or newer. List the files as "
             "%(homedir)s/... in pants.toml, or as absolute paths in the environment."
         )
     for rc_path in rc_paths:
-        layers.append((str(rc_path), read(rc_path)))
-    return layers, not config_problems
+        layers.append((str(rc_path), read_config(rc_path, buildroot, home, problems)))
+    return layers
 
 
 def resolve_cache_option(
@@ -306,7 +428,7 @@ def resolve_cache_option(
     layers: list[tuple[str, dict[str, Any]]],
     default: Path,
     buildroot: Path,
-    home: Path,
+    problems: list[str],
 ) -> tuple[Path, str, list[tuple[Path, str]]]:
     """Return (effective path, source label, every candidate location).
 
@@ -324,22 +446,15 @@ def resolve_cache_option(
     source = "default"
     # pathlib leaves "~" and "$VAR" alone, and so does Pants: "~/x" is the
     # directory "<buildroot>/~/x".
-    for label, scope in layers:
-        value = scope.get(key)
-        if not isinstance(value, str) or not value.strip():
-            continue
-        resolved = buildroot / interpolate(value, buildroot, home)
-        candidates.append((resolved, label))
-        effective = resolved
-        source = label
-
-    env_name = ENV_OVERRIDES.get(name)
-    env_value = os.environ.get(env_name) if env_name else None
-    if env_value and env_value.strip():
-        resolved = buildroot / env_value
-        candidates.append((resolved, f"env:{env_name}"))
-        effective = resolved
-        source = f"env:{env_name}"
+    values = [(label, options[key]) for label, options in layers if key in options]
+    env_value = env_option(key)
+    if env_value and is_plain_string(env_value[1]):
+        values.append((f"env:{env_value[0]}", env_value[1]))
+    elif env_value:
+        problems.append(f"{env_value[0]} reads its value from a file, which this helper does not.")
+    for label, value in values:
+        candidates.append((buildroot / value, label))
+        effective, source = candidates[-1]
 
     return effective, source, candidates
 
@@ -459,6 +574,7 @@ def inspect_cache(
     source: str,
     limit_mb: int | None,
     apply: bool,
+    confident: bool,
     warnings: list[str],
 ) -> dict[str, Any]:
     exists_before = path.exists()
@@ -468,7 +584,10 @@ def inspect_cache(
 
     action = "report"
     if limit_mb is not None and over_limit:
-        action = remove_directory_via_nuke(path, warnings) if apply else "would_delete"
+        if apply:
+            action = remove_directory_via_nuke(path, warnings)
+        elif confident:
+            action = "would_delete"
     elif not exists_before:
         action = "missing"
 
@@ -822,10 +941,12 @@ def build_report(
     if apply and not limits:
         warnings.append("--apply was provided without --limit; no cache directory will be deleted.")
 
-    layers, config_trusted = config_layers(buildroot, home, warnings)
-    pants_cache_root = platform_cache_dir(home) / "pants"
+    problems: list[str] = []
+    check_launcher_files(buildroot, problems)
+    layers = config_layers(buildroot, home, problems)
+    pants_cache_root = pants_cache_dir(buildroot, home)
     defaults = {
-        "launcher": default_launcher_cache(home),
+        "launcher": default_launcher_cache(buildroot, home, problems),
         "named_caches": pants_cache_root / "named_caches",
         "local_store": pants_cache_root / "lmdb_store",
     }
@@ -833,34 +954,27 @@ def build_report(
     # Resolve every category before deleting anything, so the report describes
     # the state the caller decided against rather than the state after.
     resolved: dict[str, tuple[Path, str, list[tuple[Path, str]]]] = {
-        name: resolve_cache_option(name, layers, defaults[name], buildroot, home) for name in CACHE_NAMES
+        name: resolve_cache_option(name, layers, defaults[name], buildroot, problems) for name in CACHE_NAMES
     }
+    config_trusted = not problems
+    warnings.extend(problems)
     effective_real = {_real(path) for path, _, _ in resolved.values()}
 
     literal_tilde = inspect_literal_tilde(buildroot, resolved, warnings)
 
-    # Refuse deletion whenever the resolved location is not trustworthy: an
-    # unreadable config silently falls back to defaults, and an unsupported
-    # `%(...)s` substitution yields a path that does not exist. Deleting on
-    # either basis targets a directory we never actually resolved.
-    unresolved = sorted(
-        {str(path) for path, _, _ in resolved.values() if has_unresolved_interpolation(path)}
-    )
-    if unresolved:
-        warnings.append(
-            "Unsupported config interpolation left placeholders in: "
-            + ", ".join(unresolved)
-            + ". Resolve with `pants --no-pantsd help-advanced global`."
-        )
+    # Refuse deletion whenever the resolved location is not trustworthy: a value
+    # that could not be read falls back to a lower layer or the default, so
+    # deleting would target a directory we never actually resolved.
     unsafe = []
+    protected = [buildroot, home, Path.home()]
     for name in CACHE_NAMES:
         target = _real(resolved[name][0])
-        kept = [buildroot, home, Path.home(), *(resolved[other][0] for other in CACHE_NAMES if other != name)]
+        kept = [*protected, *(resolved[other][0] for other in CACHE_NAMES if other != name)]
         inside = sorted({str(path) for path in kept if _within(_real(path), target)})
         if inside:
             unsafe.append(name)
             warnings.append(f"{name} resolves to {target}, which contains {', '.join(inside)}.")
-    confident = config_trusted and not unresolved and not unsafe
+    confident = config_trusted and not unsafe
     if not confident:
         warnings.append(
             "Cache locations could not be resolved with confidence: do not delete a directory because "
@@ -963,12 +1077,13 @@ def build_report(
             key = _real(candidate)
             if key in seen_shadowed or not candidate.exists():
                 continue
-            if has_unresolved_interpolation(candidate):
-                continue
             # Never call a directory unused when it is, or contains, a live
             # cache: an ancestor of the effective path holds it, and deleting
             # it on this report's word would take the live cache with it.
             if any(_within(key, live) or _within(live, key) for live in effective_real):
+                continue
+            # An overridden option may have named the build root itself.
+            if any(_within(_real(path), key) for path in protected):
                 continue
             seen_shadowed.add(key)
             entry = inspect_reported_dir(name, candidate, "shadowed_by_config", warnings)
@@ -979,11 +1094,11 @@ def build_report(
 
     # Deletion happens last: everything above describes the pre-deletion state.
     caches = [
-        inspect_cache(name, resolved[name][0], resolved[name][1], limits.get(name), apply, warnings)
+        inspect_cache(name, resolved[name][0], resolved[name][1], limits.get(name), apply, confident, warnings)
         for name in CACHE_NAMES
     ]
 
-    if shadowed_caches:
+    if shadowed_caches and confident:
         warnings.append(
             "Cache directories exist at locations the effective config does not use. "
             "Pants neither reads nor writes them; verify with "

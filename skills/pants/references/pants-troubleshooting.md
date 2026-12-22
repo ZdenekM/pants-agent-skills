@@ -83,6 +83,14 @@ category -- `<named_caches_dir>/pex_root`, or a `PEX_ROOT` pointed inside it --
 is removed along with its parent when that category's limit is exceeded. Such an
 entry is reported with `inside_named_caches: true` and a note saying so.
 
+It refuses `--apply` when it cannot tell for certain where the caches are:
+`config_trusted: false`, with the reason in `warnings`. Typical reasons are an
+`@file` value, a `%(user)s` or `%(pants_workdir)s` in a cache path, a value Pants
+rejects, and a `.pants.bootstrap` or `.env` that names a cache variable (the
+launcher loads both, the helper does not). It resolves paths for a run from the
+build root and does not see command-line flags. Take the real path from
+`pants --no-pantsd help-advanced global` then.
+
 ## Why A Python Test Reran
 
 A successful test result is reused only when the whole process matches: input
@@ -269,6 +277,8 @@ Two failure modes worth planning for:
 
 - Launcher cache: `$HOME/.cache/nce` on Linux or
   `$HOME/Library/Caches/nce` on macOS. Cache it against the Pants version.
+- The two Pants caches below move to `$XDG_CACHE_HOME/pants` when that variable is
+  set, on every OS; macOS does not put them under `Library/Caches`.
 - `named_caches_dir`: defaults to `$HOME/.cache/pants/named_caches`; tools such
   as PEX store reusable tool data here. Cache it against tool inputs such as
   Python lockfiles.

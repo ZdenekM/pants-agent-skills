@@ -6,6 +6,27 @@ and is tagged `v<version>`.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
+- `pants_cache_maintenance.py` reads more configuration as Pants does; before, it
+  could report, and with `--apply` delete, a directory Pants does not use:
+  - the default `named_caches_dir` and `local_store_dir` on macOS are under
+    `$XDG_CACHE_HOME/pants` or `~/.cache/pants`, not `~/Library/Caches`;
+  - `PANTS_GLOBAL_*` names win over the short ones, and a variable set to an empty
+    string counts as set;
+  - a list value without brackets (`PANTS_CONFIG_FILES=pants.ci.toml`) adds one
+    entry, `-[...]` removes entries, and list edits accumulate over config files;
+  - options and `%(name)s` placeholders defined in `[DEFAULT]`, and placeholders
+    defined in the same section;
+  - a `~` in `SCIE_BASE` is expanded.
+- It refuses `--apply` for forms it does not read: `@file` values, `%(user)s`,
+  `%(pants_workdir)s` or `%(pants_distdir)s` in a cache path, backslash escapes in a
+  list string, values Pants rejects, and a `.pants.bootstrap` or `.env` that names a
+  variable deciding a cache path.
+- When it is not certain where the caches are, the report no longer says
+  `would_delete` or that Pants does not use a shadowed directory. The build root and
+  the home directory are never listed as shadowed caches.
+
 ## [0.2.0] - 2026-12-22
 
 - `pants_cache_maintenance.py` resolves paths as Pants does: no `~` or `$VAR`
