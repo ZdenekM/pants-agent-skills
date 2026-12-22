@@ -83,13 +83,14 @@ category -- `<named_caches_dir>/pex_root`, or a `PEX_ROOT` pointed inside it --
 is removed along with its parent when that category's limit is exceeded. Such an
 entry is reported with `inside_named_caches: true` and a note saying so.
 
-It refuses `--apply` when it cannot tell for certain where the caches are:
-`config_trusted: false`, with the reason in `warnings`. Typical reasons are an
-`@file` value, a `%(user)s` or `%(pants_workdir)s` in a cache path, a value Pants
-rejects, and a `.pants.bootstrap` or `.env` that names a cache variable (the
-launcher loads both, the helper does not). It resolves paths for a run from the
-build root and does not see command-line flags. Take the real path from
-`pants --no-pantsd help-advanced global` then.
+`--apply` is refused, with the reason in `warnings`, when a cache path contains
+the build root, the home directory, or another cache, and when the helper cannot
+resolve the paths (`config_trusted: false`): an `@file` value, `%(user)s` or
+`%(pants_workdir)s` in a cache path, a value Pants rejects, or a
+`.pants.bootstrap` or `.env` that names a cache variable, since only the launcher
+loads those. In the second case take the option values from
+`pants --no-pantsd help-advanced global`. The paths are for a run from the build
+root; command-line flags and scripts sourced by `.pants.bootstrap` are not seen.
 
 ## Why A Python Test Reran
 
@@ -167,7 +168,8 @@ When a cache option is redirected this way, Pants stops using the directory
 named in `pants.toml` but never removes it. The old location stays on disk at
 full size and reads as if it were the live cache. A repo-relative default such
 as `.pants.d/lmdb_store` also leaves one copy per git worktree. The helper
-lists these under `shadowed_caches` with size and newest mtime; verify against
+lists these under `shadowed_caches` with size and newest mtime (meaningful only
+when `config_trusted` is true); verify against
 `help-advanced global` before deleting one.
 
 When clearing a shadowed repo-local cache, delete only the redirected cache
@@ -277,8 +279,6 @@ Two failure modes worth planning for:
 
 - Launcher cache: `$HOME/.cache/nce` on Linux or
   `$HOME/Library/Caches/nce` on macOS. Cache it against the Pants version.
-- The two Pants caches below move to `$XDG_CACHE_HOME/pants` when that variable is
-  set, on every OS; macOS does not put them under `Library/Caches`.
 - `named_caches_dir`: defaults to `$HOME/.cache/pants/named_caches`; tools such
   as PEX store reusable tool data here. Cache it against tool inputs such as
   Python lockfiles.
@@ -289,6 +289,9 @@ Two failure modes worth planning for:
   everything in "Why A Python Test Reran" matches, above all the `PATH` value and
   interpreter path, not just the OS and Python version (derived from the key, not
   measured).
+- `XDG_CACHE_HOME`, when set, replaces `$HOME/.cache` in the last two on every OS
+  (macOS included, where neither is under `Library/Caches`), and in the launcher
+  cache on Linux.
 - `pants_workdir`: defaults to `.pants.d/workdir` under the build root. It holds
   logs and temporary workdir state and is not the persistent cache.
 - `pants_distdir`: defaults to `dist/`. It holds package artifacts and is not a

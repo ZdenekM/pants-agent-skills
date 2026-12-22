@@ -16,13 +16,16 @@ and is tagged `v<version>`.
     string counts as set;
   - a list value without brackets (`PANTS_CONFIG_FILES=pants.ci.toml`) adds one
     entry, `-[...]` removes entries, and list edits accumulate over config files;
-  - options and `%(name)s` placeholders defined in `[DEFAULT]`, and placeholders
-    defined in the same section;
-  - a `~` in `SCIE_BASE` is expanded.
-- It refuses `--apply` for forms it does not read: `@file` values, `%(user)s`,
-  `%(pants_workdir)s` or `%(pants_distdir)s` in a cache path, backslash escapes in a
-  list string, values Pants rejects, and a `.pants.bootstrap` or `.env` that names a
-  variable deciding a cache path.
+  - options in `[DEFAULT]` apply when `[GLOBAL]` does not set them;
+  - a `~` in `SCIE_BASE` is expanded, and an environment value that is not UTF-8
+    counts as unset.
+- `%(name)s` placeholders defined in `[DEFAULT]` or in the same section are resolved,
+  and a `%(...)s` in a `PANTS_*` variable is taken literally. Before, both disabled
+  `--apply`.
+- It refuses `--apply` for forms it does not read: `@file` values, tuples, chained
+  edits (`+[...],-[...]`) and backslash escapes in a list string, values Pants
+  rejects, and a `.pants.bootstrap` or `.env` that names a variable deciding a cache
+  path.
 - When it is not certain where the caches are, the report no longer says
   `would_delete` or that Pants does not use a shadowed directory. The build root and
   the home directory are never listed as shadowed caches.
