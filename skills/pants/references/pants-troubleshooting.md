@@ -116,7 +116,9 @@ pants --keep-sandboxes=always test --force <test>    # once in each environment
 A=<sandbox-1>; B=<sandbox-2>
 diff -rq -x .cache -x __pycache__ "$A" "$B"
 for f in pytest_runner.pex_pex_shim.sh __run.sh; do    # names of changed variables and options
-  diff <(tr ' ' '\n' < "$A/$f") <(tr ' ' '\n' < "$B/$f") | grep -oE '^[<>] [-A-Za-z_][-A-Za-z0-9_]*='
+  python3 -c 'import shlex, sys
+a, b = (set(shlex.split(open(p).read(), comments=True)) for p in sys.argv[1:])
+print(sorted({t.split("=")[0] for t in a ^ b if "=" in t}))' "$A/$f" "$B/$f"
 done
 grep -h '^execute_pex_args=' "$A"/pytest_runner.pex_pex_shim.sh "$B"/pytest_runner.pex_pex_shim.sh    # interpreter
 ```

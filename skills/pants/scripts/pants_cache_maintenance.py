@@ -233,7 +233,8 @@ def config_layers(
         if unset:
             problem(f"{path} uses unset environment variables: {', '.join(unset)}. Pants rejects it.")
         scope = _global_scope(parsed)
-        if "%(" in json.dumps(interpolate(scope.get("pantsrc_files"), buildroot, home), default=str):
+        rc_text = json.dumps(interpolate(scope.get("pantsrc_files"), buildroot, home), default=str)
+        if "%(" in ENV_PLACEHOLDER.sub("", rc_text):
             problem(f"{path} uses a placeholder this helper does not support in pantsrc_files.")
         return scope
 
