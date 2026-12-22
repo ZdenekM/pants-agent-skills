@@ -115,7 +115,7 @@ the log line `Preserving local process execution dir <path> for Run Pytest for
 pants --keep-sandboxes=always test --force <test>    # once in each environment
 diff <sandbox-1>/pytest_runner.pex_pex_shim.sh <sandbox-2>/pytest_runner.pex_pex_shim.sh
 diff <sandbox-1>/__run.sh <sandbox-2>/__run.sh
-diff -rq -x .cache <sandbox-1> <sandbox-2>
+diff -rq -x .cache -x __pycache__ <sandbox-1> <sandbox-2>
 ```
 
 The `cd` line of `__run.sh` and test outputs such as the JUnit XML always
@@ -278,7 +278,9 @@ Two failure modes worth planning for:
   cache.
 
 For `named_caches_dir` and `local_store_dir`, absolute paths are used directly;
-relative paths are relative to the build root. In multi-repo work, global cache
+relative paths are relative to the build root. The exception, seen on Pants
+2.32: with `--no-pantsd` from a subdirectory they resolve against that
+subdirectory, which leaves a stray cache there. In multi-repo work, global cache
 cleanup can disturb other active Pants projects.
 
 Pants does not expand `~` or `$VAR` in these options. `local_store_dir =
